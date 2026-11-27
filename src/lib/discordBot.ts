@@ -1,0 +1,812 @@
+import { db } from "@/db";
+import {
+  botChannelEvents,
+  officers,
+  scheduledTraineeChannelDeletions,
+  type TitularisationRequest,
+  webhookDispatches,
+  type DiscordEmbedPayload,
+  type Officer,
+} from "@/db/schema";
+import { and, eq, lte } from "drizzle-orm";
+import { formatGradeRioNomP } from "./formatOfficer";
+import { isValidDiscordWebhookUrl } from "./webhook";
+import { getDiscordCategories } from "./discordConfig";
+import { TITULARISATION_QUESTIONS } from "./titularisation";
+import { provisionTraineeProgressChannel } from "./discordChannels";
+export { provisionTutorTransmissionChannel, provisionTraineeProgressChannel } from "./discordChannels";
+
+const VIEW_CHANNEL = 1024; // 1 << 10
+const SEND_MESSAGES = 2048; // 1 << 11
+const READ_MESSAGE_HISTORY = 65536; // 1 << 16
+const EMBED_LINKS = 16384; // 1 << 14
+
+export function getResponsableRoleId(): string | null {
+  return (
+    process.env.DISCORD_RESPONSABLE_ROLE_ID?.trim() ||
+    process.env.DISCORD_RECRUITMENT_HEAD_ROLE_ID?.trim() ||
+    null
+  );
+}
+
+export function getDiscordConfigStatus() {
+  const env = process.env;
+  const responsableRoleConfigured = Boolean(getResponsableRoleId());
+  const categories = getDiscordCategories();
+  const entries = {
+    DISCORD_BOT_TOKEN: Boolean(env.DISCORD_BOT_TOKEN?.trim()),
+    DISCORD_GUILD_ID: Boolean(env.DISCORD_GUILD_ID?.trim()),
+    DISCORD_CLIENT_ID: Boolean(env.DISCORD_CLIENT_ID?.trim()),
+    DISCORD_CLIENT_SECRET: Boolean(env.DISCORD_CLIENT_SECRET?.trim()),
+    DISCORD_POLICE_ROLE_ID: Boolean(env.DISCORD_POLICE_ROLE_ID?.trim()),
+    DISCORD_RESPONSABLE_ROLE_ID: responsableRoleConfigured,
+    DISCORD_TUTOR_ROLE_ID: Boolean(env.DISCORD_TUTOR_ROLE_ID?.trim()),
+    DISCORD_STAGIAIRE_ROLE_ID: Boolean(env.DISCORD_STAGIAIRE_ROLE_ID?.trim()),
+    DISCORD_REDIRECT_URI: Boolean(env.DISCORD_REDIRECT_URI?.trim()),
+    DISCORD_CATEGORY_TRANSMISSION_ID: Boolean(categories.tutor),
+    DISCORD_CATEGORY_SUIVI_ID: Boolean(categories.trainee),
+  };
+
+  const botReady = entries.DISCORD_BOT_TOKEN && entries.DISCORD_GUILD_ID;
+  const oauthReady =
+    botReady &&
+    entries.DISCORD_CLIENT_ID &&
+    entries.DISCORD_CLIENT_SECRET &&
+    entries.DISCORD_GUILD_ID &&
+    (entries.DISCORD_POLICE_ROLE_ID ||
+      entries.DISCORD_TUTOR_ROLE_ID ||
+      entries.DISCORD_RESPONSABLE_ROLE_ID ||
+      entries.DISCORD_STAGIAIRE_ROLE_ID);
+
+  const clientId = env.DISCORD_CLIENT_ID?.trim() || null;
+  const guildId = env.DISCORD_GUILD_ID?.trim() || null;
+  // Permissions : View Channels + Manage Channels + Manage Webhooks + Manage Roles + Send Messages + Embed Links + Read History
+  const BOT_PERMISSIONS = "805391376";
+  const botInviteUrl = clientId
+    ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(
+        clientId
+      )}&permissions=${BOT_PERMISSIONS}&scope=bot${
+        guildId ? `&guild_id=${encodeURIComponent(guildId)}&disable_guild_select=false` : ""
+      }`
+    : null;
+
+  return { entries, botReady, oauthReady, botInviteUrl, guildId, categories };
+}
+
+export function isDiscordBotConfigured(): boolean {
+  return getDiscordConfigStatus().botReady;
+}
+
+export function isDiscordOAuthConfigured(): boolean {
+  return getDiscordConfigStatus().oauthReady;
+}
+
+function slugifyChannel(raw: string): string {
+  return (
+    raw
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64) || "dossier"
+  );
+}
+
+function hexToDiscordInt(hex: string): number {
+  return parseInt(hex.replace("#", ""), 16);
+}
+
+function formatDiscordEmbed(embed: DiscordEmbedPayload) {
+  return {
+    title: embed.title,
+    description: embed.description,
+    color: hexToDiscordInt(embed.colorHex || "#1D63B8"),
+    fields: embed.fields.map((f) => ({
+      name: f.name,
+      value: f.value.slice(0, 1024),
+      inline: Boolean(f.inline),
+    })),
+    footer: { text: embed.footerText },
+    timestamp: embed.timestampIso,
+  };
+}
+
+async function discordBotRequest<T>(
+  path: string,
+  init?: RequestInit & { auditReason?: string }
+): Promise<T> {
+  const token = process.env.DISCORD_BOT_TOKEN?.trim();
+  if (!token) {
+    throw new Error("DISCORD_BOT_TOKEN non configuré.");
+  }
+
+  const headers = new Headers(init?.headers);
+  headers.set("Authorization", `Bot ${token}`);
+  if (!headers.has("Content-Type") && init?.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (init?.auditReason) {
+    headers.set("X-Audit-Log-Reason", encodeURIComponent(init.auditReason));
+  }
+
+  const res = await fetch(`https://discord.com/api/v10${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+    signal: AbortSignal.timeout(8000),
+  });
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { message?: string; code?: number };
+      if (data.message) {
+        detail = `${data.message}${data.code ? ` (code ${data.code})` : ""}`;
+      }
+    } catch {
+      // ignorer
+    }
+    throw new Error(`Discord API : ${detail}`);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export async function sendTitularisationRequestToDiscord(
+  request: TitularisationRequest,
+  traineeChannelId: string,
+  tutorDiscordId: string
+): Promise<string> {
+  const embeds = [
+    TITULARISATION_QUESTIONS.slice(0, 4),
+    TITULARISATION_QUESTIONS.slice(4),
+  ].map((questions, index) => ({
+    title: `Demande de titularisation — ${index + 1}/2`,
+    description: [
+      `Stagiaire : ${request.firstName} ${request.lastName}`,
+      `Grade : ${request.grade} | RIO : ${request.matricule}`,
+    ].join("\n"),
+    color: 0x1d63b8,
+    fields: questions.map((question) => ({
+      name: question.label,
+      value: request.answers[question.key],
+    })),
+    timestamp: request.createdAt.toISOString(),
+  }));
+
+  const message = await discordBotRequest<{ id: string }>(
+    `/channels/${traineeChannelId}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        content: `<@${tutorDiscordId}> — nouvelle demande de titularisation à examiner.`,
+        allowed_mentions: { parse: [], users: [tutorDiscordId], roles: [] },
+        embeds,
+      }),
+    }
+  );
+  return message.id;
+}
+
+export async function sendTitularisationWrittenResultToDiscord(
+  request: TitularisationRequest,
+  traineeChannelId: string
+): Promise<string> {
+  if (!request.scores || request.totalScore === null) {
+    throw new Error("Les résultats écrits ne sont pas enregistrés.");
+  }
+
+  const message = await discordBotRequest<{ id: string }>(
+    `/channels/${traineeChannelId}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        content: "Résultat écrit de titularisation",
+        embeds: [{
+          title: `Résultat écrit de titularisation — ${request.firstName} ${request.lastName}`,
+          description: [
+            `${request.grade} · RIO ${request.matricule}`,
+            `Résultat : **${request.totalScore}/40**`,
+          ].join("\n"),
+          color: 0x1d63b8,
+          fields: [
+            ...TITULARISATION_QUESTIONS.map((question) => ({
+              name: question.label,
+              value: `${request.scores?.[question.key] ?? 0}/5`,
+              inline: true,
+            })),
+            ...(request.tutorFeedback
+              ? [{ name: "Commentaire du tuteur", value: request.tutorFeedback.slice(0, 1024) }]
+              : []),
+          ],
+          timestamp: (request.reviewedAt || new Date()).toISOString(),
+        }],
+        allowed_mentions: { parse: [], users: [], roles: [] },
+      }),
+    }
+  );
+  return message.id;
+}
+
+export async function sendTitularisationOralResultToDiscord(
+  request: TitularisationRequest,
+  traineeChannelId: string
+): Promise<string> {
+  if (!request.oralEvaluation || request.oralScoreOutOf50 === null) {
+    throw new Error("Les résultats oraux ne sont pas enregistrés.");
+  }
+
+  const message = await discordBotRequest<{ id: string }>(
+    `/channels/${traineeChannelId}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        content: "Résultat de l’évaluation orale de titularisation",
+        embeds: [{
+          title: `Résultat oral de titularisation — ${request.firstName} ${request.lastName}`,
+          description: [
+            `${request.grade} · RIO ${request.matricule}`,
+            `Résultat : **${request.oralScoreOutOf50}/50**`,
+          ].join("\n"),
+          color: 0x1d63b8,
+          timestamp: (request.oralEvaluatedAt || new Date()).toISOString(),
+        }],
+        allowed_mentions: { parse: [], users: [], roles: [] },
+      }),
+    }
+  );
+  return message.id;
+}
+
+async function logBotEvent(params: {
+  eventType: string;
+  officerId?: number | null;
+  channelId?: string | null;
+  channelName: string;
+  deliveryMode: "discord_bot_live" | "simule_local" | "erreur_bot";
+  details: string;
+}) {
+  await db.insert(botChannelEvents).values({
+    eventType: params.eventType,
+    officerId: params.officerId ?? null,
+    channelId: params.channelId ?? null,
+    channelName: params.channelName,
+    deliveryMode: params.deliveryMode,
+    details: params.details,
+  });
+}
+
+export async function testDiscordBotConnection(): Promise<{
+  ok: boolean;
+  botValid?: boolean;
+  botInGuild?: boolean;
+  botTag?: string;
+  botId?: string;
+  guildName?: string;
+  guildId?: string;
+  rolesCheck?: Array<{ key: string; label: string; id: string | null; found: boolean; discordName?: string }>;
+  categoriesCheck?: Array<{ key: string; label: string; id: string; found: boolean; discordName?: string }>;
+  categoriesError?: string;
+  error?: string;
+}> {
+  if (!isDiscordBotConfigured()) {
+    return {
+      ok: false,
+      error:
+        "DISCORD_BOT_TOKEN et DISCORD_GUILD_ID doivent être renseignés dans .env.",
+    };
+  }
+
+  const guildId = process.env.DISCORD_GUILD_ID!.trim();
+
+  let botUser: { id: string; username: string };
+  try {
+    botUser = await discordBotRequest<{ id: string; username: string }>(
+      "/users/@me"
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      botValid: false,
+      error:
+        err instanceof Error
+          ? `Token Bot invalide : ${err.message}`
+          : "Token Bot invalide.",
+    };
+  }
+
+  try {
+    const guild = await discordBotRequest<{
+      id: string;
+      name: string;
+      roles?: Array<{ id: string; name: string }>;
+    }>(`/guilds/${guildId}`);
+
+    const roleMap = new Map((guild.roles || []).map((r) => [r.id, r.name]));
+    const wantedRoles = [
+      {
+        key: "police",
+        label: "Police municipale",
+        id: process.env.DISCORD_POLICE_ROLE_ID?.trim() || null,
+      },
+      {
+        key: "responsable",
+        label: "Responsable (Pôle RC)",
+        id: getResponsableRoleId(),
+      },
+      {
+        key: "tuteur",
+        label: "Tuteur",
+        id: process.env.DISCORD_TUTOR_ROLE_ID?.trim() || null,
+      },
+      {
+        key: "stagiaire",
+        label: "Stagiaire",
+        id: process.env.DISCORD_STAGIAIRE_ROLE_ID?.trim() || null,
+      },
+    ];
+
+    const rolesCheck = wantedRoles.map((r) => ({
+      key: r.key,
+      label: r.label,
+      id: r.id,
+      found: Boolean(r.id && roleMap.has(r.id)),
+      discordName: r.id ? roleMap.get(r.id) : undefined,
+    }));
+
+    const categories = getDiscordCategories();
+    const wantedCategories = [
+      { key: "tutor", label: "Transmissions des tuteurs", id: categories.tutor },
+      { key: "trainee", label: "Suivi des stagiaires", id: categories.trainee },
+    ];
+    let categoryChannels: Array<{ id: string; name: string; type: number }> = [];
+    let categoriesError: string | undefined;
+    try {
+      categoryChannels = await discordBotRequest(`/guilds/${guildId}/channels`);
+    } catch {
+      categoriesError = "Impossible de lire les catégories : vérifiez les permissions du bot.";
+    }
+    const categoriesCheck = wantedCategories.map((item) => {
+      const found = categoryChannels.find((channel) => channel.id === item.id && channel.type === 4);
+      return { ...item, found: Boolean(found), discordName: found?.name };
+    });
+
+    return {
+      ok: true,
+      botValid: true,
+      botInGuild: true,
+      botId: botUser.id,
+      botTag: botUser.username,
+      guildId: guild.id,
+      guildName: guild.name,
+      rolesCheck,
+      categoriesCheck,
+      categoriesError,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Serveur inaccessible";
+    return {
+      ok: false,
+      botValid: true,
+      botInGuild: false,
+      botId: botUser.id,
+      botTag: botUser.username,
+      guildId,
+      error:
+        msg.includes("10004") || msg.includes("404") || msg.includes("403")
+          ? `Le Bot @${botUser.username} est valide et connecté, mais il n'est pas encore invité sur votre serveur Discord (${guildId}). Cliquez sur « Inviter le Bot sur mon serveur Discord » puis relancez le test !`
+          : msg,
+    };
+  }
+}
+
+export async function fetchGuildMemberViaBot(discordUserId: string): Promise<{
+  roles: string[];
+  nick?: string | null;
+  avatar?: string | null;
+  user?: { id: string; username: string; global_name?: string | null };
+} | null> {
+  if (!isDiscordBotConfigured()) return null;
+  const guildId = process.env.DISCORD_GUILD_ID!.trim();
+  try {
+    return await discordBotRequest(
+      `/guilds/${guildId}/members/${encodeURIComponent(discordUserId)}`
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Met à jour les permissions du salon de suivi quand un stagiaire change de tuteur.
+ */
+export async function syncTraineeChannelTutorPermission(
+  trainee: Officer,
+  newTutor: Officer | null
+): Promise<{ ok: boolean; message: string }> {
+  if (!trainee.traineeChannelId) {
+    return { ok: false, message: "Salon de suivi non encore créé sur Discord." };
+  }
+  // La synchronisation remplace les permissions du salon et retire les anciens tuteurs.
+  const result = await provisionTraineeProgressChannel(trainee, newTutor);
+  return { ok: result.mode === "discord_bot_live", message: result.message };
+}
+
+export async function scheduleTraineeTitularization(
+  trainee: Officer,
+  performedBy: Officer
+): Promise<{
+  officer: Officer;
+  deleteScheduledFor: Date | null;
+  message: string;
+}> {
+  const prevChannelId = trainee.traineeChannelId;
+  const prevChannelName =
+    trainee.traineeChannelName ||
+    `#suivi-${slugifyChannel(trainee.nomP || trainee.lastName)}`;
+  const now = new Date();
+  const deleteScheduledFor = prevChannelId
+    ? new Date(now.getTime() + 24 * 60 * 60 * 1000)
+    : null;
+  const detailMsg = deleteScheduledFor
+    ? `Titularisation enregistrée. Le salon Discord ${prevChannelName} sera supprimé après le ${deleteScheduledFor.toLocaleString("fr-FR")}.`
+    : "Titularisation enregistrée. Aucun salon Discord n'était associé à ce stagiaire.";
+
+  const [updated] = await db.transaction(async (tx) => {
+    if (prevChannelId && deleteScheduledFor) {
+      await tx.insert(scheduledTraineeChannelDeletions).values({
+        officerId: trainee.id,
+        channelId: prevChannelId,
+        channelName: prevChannelName,
+        scheduledFor: deleteScheduledFor,
+      });
+    }
+
+    return tx
+      .update(officers)
+      .set({
+        stageStatus: "titularise",
+        titularizedAt: trainee.titularizedAt || now,
+        traineeChannelStatus: deleteScheduledFor
+          ? "suppression_en_attente"
+          : "supprime_titularisation",
+        traineeChannelDeleteAt: deleteScheduledFor,
+        traineeChannelId: deleteScheduledFor ? prevChannelId : null,
+        traineeWebhookUrl: null,
+      })
+      .where(eq(officers.id, trainee.id))
+      .returning();
+  });
+
+  await logBotEvent({
+    eventType: "delete_trainee_channel_titularisation",
+    officerId: trainee.id,
+    channelId: prevChannelId,
+    channelName: prevChannelName,
+    deliveryMode: isDiscordBotConfigured() ? "discord_bot_live" : "simule_local",
+    details: `${detailMsg} Décision prise par ${formatGradeRioNomP(performedBy)}.`,
+  });
+
+  return {
+    officer: updated || trainee,
+    deleteScheduledFor,
+    message: detailMsg,
+  };
+}
+
+export async function processDueTraineeChannelDeletions(): Promise<void> {
+  const dueDeletions = await db
+    .select()
+    .from(scheduledTraineeChannelDeletions)
+    .where(lte(scheduledTraineeChannelDeletions.scheduledFor, new Date()));
+
+  for (const deletion of dueDeletions) {
+    const channelId = deletion.channelId;
+    const channelName = deletion.channelName;
+
+    try {
+      const [officer] = await db
+        .select({
+          stageStatus: officers.stageStatus,
+          traineeChannelStatus: officers.traineeChannelStatus,
+          traineeChannelId: officers.traineeChannelId,
+        })
+        .from(officers)
+        .where(eq(officers.id, deletion.officerId))
+        .limit(1);
+      if (
+        officer &&
+        (officer.stageStatus !== "titularise" ||
+          officer.traineeChannelStatus !== "suppression_en_attente" ||
+          officer.traineeChannelId !== channelId)
+      ) {
+        await db
+          .delete(scheduledTraineeChannelDeletions)
+          .where(eq(scheduledTraineeChannelDeletions.id, deletion.id));
+        continue;
+      }
+
+      if (!isDiscordBotConfigured()) {
+        throw new Error("DISCORD_BOT_TOKEN ou DISCORD_GUILD_ID non configuré.");
+      }
+
+      try {
+        const channel = await discordBotRequest<{
+          id: string;
+          type: number;
+          parent_id?: string | null;
+          guild_id?: string;
+        }>(`/channels/${channelId}`);
+        if (
+          channel.type !== 0 ||
+          channel.parent_id !== getDiscordCategories().trainee ||
+          (channel.guild_id &&
+            channel.guild_id !== process.env.DISCORD_GUILD_ID?.trim())
+        ) {
+          throw new Error(
+            "Le salon ne se trouve pas dans la catégorie de suivi configurée ; suppression automatique refusée."
+          );
+        }
+        await discordBotRequest(`/channels/${channelId}`, {
+          method: "DELETE",
+          auditReason: `Titularisation du Gardien #${deletion.officerId}`,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Erreur Discord.";
+        if (!message.includes("404") && !message.includes("10003")) {
+          throw error;
+        }
+      }
+
+      await db
+        .update(officers)
+        .set({
+          traineeChannelStatus: "supprime_titularisation",
+          traineeChannelId: null,
+          traineeChannelDeleteAt: null,
+          traineeWebhookUrl: null,
+        })
+        .where(and(
+          eq(officers.id, deletion.officerId),
+          eq(officers.traineeChannelId, channelId),
+          eq(officers.traineeChannelStatus, "suppression_en_attente"),
+          lte(officers.traineeChannelDeleteAt, new Date())
+        ))
+        .returning();
+
+      await db
+        .delete(scheduledTraineeChannelDeletions)
+        .where(eq(scheduledTraineeChannelDeletions.id, deletion.id));
+      await logBotEvent({
+        eventType: "delete_trainee_channel_titularisation",
+        officerId: deletion.officerId,
+        channelId,
+        channelName,
+        deliveryMode: "discord_bot_live",
+        details: `Salon supprimé après le délai de 24 h suivant la titularisation.`,
+      });
+    } catch (error) {
+      console.error(
+        `Suppression du salon de suivi ${channelName} en échec; la tâche sera retentée.`,
+        error
+      );
+    }
+  }
+}
+
+type ChannelDeletionWorker = typeof globalThis & {
+  __pmChannelDeletionTimer?: ReturnType<typeof setInterval>;
+  __pmChannelDeletionRunning?: boolean;
+};
+
+export function startTraineeChannelDeletionWorker(): void {
+  const worker = globalThis as ChannelDeletionWorker;
+  if (worker.__pmChannelDeletionTimer) return;
+
+  const run = async () => {
+    if (worker.__pmChannelDeletionRunning) return;
+    worker.__pmChannelDeletionRunning = true;
+    try {
+      await processDueTraineeChannelDeletions();
+    } catch (error) {
+      console.error("Erreur du traitement des suppressions différées de salons.", error);
+    } finally {
+      worker.__pmChannelDeletionRunning = false;
+    }
+  };
+
+  worker.__pmChannelDeletionTimer = setInterval(() => {
+    void run();
+  }, 60_000);
+  worker.__pmChannelDeletionTimer.unref?.();
+  void run();
+}
+
+/**
+ * Envoie un Embed (mini compte-rendu de progression du tuteur) dans le salon personnel
+ * de suivi du Gardien Stagiaire (via Webhook du salon, ou via API Bot, ou archivé en local).
+ */
+export async function dispatchToTraineeProgressChannel(params: {
+  trainee: Officer;
+  tutor: Officer;
+  vacationReportId?: number | null;
+  embed: DiscordEmbedPayload;
+}) {
+  const { trainee, tutor, vacationReportId, embed } = params;
+  const channelName =
+    trainee.traineeChannelName ||
+    `#suivi-${slugifyChannel(trainee.nomP || trainee.lastName)}`;
+  const webhookUrl = trainee.traineeWebhookUrl?.trim() || null;
+
+  let deliveryMode:
+    | "discord_live"
+    | "discord_bot_live"
+    | "espace_personnel_simule"
+    | "erreur_webhook" = "espace_personnel_simule";
+  let httpStatus: number | null = 200;
+
+  if (
+    trainee.traineeChannelStatus !== "supprime_titularisation" &&
+    webhookUrl &&
+    isValidDiscordWebhookUrl(webhookUrl)
+  ) {
+    try {
+      const res = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: embed.username,
+          allowed_mentions: { parse: [] },
+          embeds: [formatDiscordEmbed(embed)],
+        }),
+        signal: AbortSignal.timeout(6500),
+      });
+      httpStatus = res.status;
+      deliveryMode = res.ok ? "discord_live" : "erreur_webhook";
+    } catch {
+      httpStatus = 502;
+      deliveryMode = "erreur_webhook";
+    }
+  } else if (
+    trainee.traineeChannelStatus !== "supprime_titularisation" &&
+    isDiscordBotConfigured() &&
+    trainee.traineeChannelId
+  ) {
+    try {
+      await discordBotRequest(`/channels/${trainee.traineeChannelId}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ embeds: [formatDiscordEmbed(embed)] }),
+      });
+      httpStatus = 200;
+      deliveryMode = "discord_bot_live";
+    } catch {
+      httpStatus = 502;
+      deliveryMode = "erreur_webhook";
+    }
+  }
+
+  const [saved] = await db
+    .insert(webhookDispatches)
+    .values({
+      tutorId: tutor.id,
+      traineeId: trainee.id,
+      vacationReportId: vacationReportId ?? null,
+      targetType: "trainee_progression",
+      channelName,
+      targetWebhookUrl: webhookUrl,
+      deliveryMode,
+      httpStatus,
+      embedPayload: {
+        ...embed,
+        channelLabel: channelName,
+      },
+    })
+    .returning();
+
+  await logBotEvent({
+    eventType: "send_progression_review",
+    officerId: trainee.id,
+    channelId: trainee.traineeChannelId,
+    channelName,
+    deliveryMode:
+      deliveryMode === "discord_live" || deliveryMode === "discord_bot_live"
+        ? "discord_bot_live"
+        : deliveryMode === "erreur_webhook"
+        ? "erreur_bot"
+        : "simule_local",
+    details: `Mini compte-rendu transmis par ${formatGradeRioNomP(tutor)} à ${formatGradeRioNomP(trainee)} (${embed.title}).`,
+  });
+
+  return saved;
+}
+
+export function buildProgressReviewEmbed(params: {
+  trainee: Officer;
+  tutor: Officer;
+  title: string;
+  scoreOutOf50: number;
+  progressionStatus: string;
+  strengths: string;
+  improvements: string;
+  summary: string;
+  reportRef?: string | null;
+}): DiscordEmbedPayload {
+  const {
+    trainee,
+    tutor,
+    title,
+    scoreOutOf50,
+    progressionStatus,
+    strengths,
+    improvements,
+    summary,
+    reportRef,
+  } = params;
+
+  const statusMeta: Record<string, { label: string; color: string }> = {
+    progression_forte: { label: "🚀 Très bonne progression", color: "#15803D" },
+    en_bonne_voie: { label: "🟢 En bonne voie", color: "#1D63B8" },
+    a_consolider: { label: "🟠 À consolider", color: "#D97706" },
+    vigilance: { label: "🔴 Point de vigilance", color: "#B91C1C" },
+  };
+  const meta = statusMeta[progressionStatus] || statusMeta.en_bonne_voie;
+  const channelLabel =
+    trainee.traineeChannelName ||
+    `#suivi-${slugifyChannel(trainee.nomP || trainee.lastName)}`;
+
+  return {
+    username: "Suivi Tutorat — Police Municipale",
+    channelLabel,
+    title: `📈 Point Progression Tuteur — ${title}`,
+    description: `Votre tuteur **${formatGradeRioNomP(tutor)}** vous a transmis un mini compte-rendu de suivi sur votre progression.`,
+    colorHex: meta.color,
+    fields: [
+      {
+        name: "👮 Gardien Stagiaire",
+        value: `\`${formatGradeRioNomP(trainee)}\``,
+        inline: true,
+      },
+      {
+        name: "📊 Note retenue",
+        value: `**${scoreOutOf50}/50**`,
+        inline: true,
+      },
+      {
+        name: "🧭 Progression",
+        value: meta.label,
+        inline: true,
+      },
+      ...(reportRef
+        ? [
+            {
+              name: "📄 Rapport de vacation lié",
+              value: `\`${reportRef}\``,
+              inline: false,
+            },
+          ]
+        : []),
+      {
+        name: "✅ Points forts & acquis",
+        value: strengths.slice(0, 500),
+        inline: false,
+      },
+      {
+        name: "🎯 Axes à travailler",
+        value: improvements.slice(0, 500),
+        inline: false,
+      },
+      {
+        name: "💬 Message de votre Tuteur",
+        value: summary.slice(0, 600),
+        inline: false,
+      },
+    ],
+    footerText: `Police Municipale RP • Transmis par ${formatGradeRioNomP(tutor)}`,
+    timestampIso: new Date().toISOString(),
+  };
+}

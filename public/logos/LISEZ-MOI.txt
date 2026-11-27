@@ -1,0 +1,17 @@
+LOGOS OFFICIELS
+===============
+
+Le panel affiche par défaut une version vectorielle (SVG) du médaillon
+« Police Municipale — Ville de Saint-Denis » et du logo « le cnfpt ».
+
+Pour utiliser VOS fichiers d'origine à la place, déposez simplement ces deux images ici
+(le nom doit être exactement le même) :
+
+  public/logos/police-municipale.png   -> logo Police Municipale Saint-Denis
+  public/logos/cnfpt.png               -> logo CNFPT
+
+Ils sont détectés automatiquement, sans aucune modification de code.
+Format conseillé : PNG (fond transparent de préférence), 800 px de haut minimum.
+
+IMPORTANT : la version vectorielle intégrée est une reconstitution de l'image
+fournie dans le chat. Seul le fichier d'origine garantit un rendu strictement identique.
