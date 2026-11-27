@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   Clock,
   Calendar,
+  Ban,
   CheckCircle2,
   Webhook,
   Check,
@@ -37,6 +38,7 @@ import {
   formatPts,
   getBehaviorPoints,
   getCompetencyPoints,
+  isCompetencyExcludedFromScore,
   type BehaviorLevel,
   type CompetencyLevel,
 } from "@/lib/ficheSuiviConstants";
@@ -269,7 +271,7 @@ export default function VacationReportForm({
 
   function toggleCompetency(
     key: string,
-    level: "acquis" | "en_cours" | "non_acquis"
+    level: Exclude<CompetencyLevel, "non_aborde">
   ) {
     setCompetencies((prev) => ({
       ...prev,
@@ -282,12 +284,16 @@ export default function VacationReportForm({
     let acquis = 0;
     let enCours = 0;
     let nonAcquis = 0;
+    let nonMobilise = 0;
     let compEarned = 0;
     let compEvaluatedMax = 0;
 
     for (const d of COMPETENCY_DOMAINS) {
       const lvl = competencies[d.key] || "non_aborde";
-      if (lvl === "non_aborde") continue;
+      if (isCompetencyExcludedFromScore(lvl)) {
+        if (lvl === "non_mobilise") nonMobilise++;
+        continue;
+      }
       if (lvl === "acquis") acquis++;
       else if (lvl === "en_cours") enCours++;
       else if (lvl === "non_acquis") nonAcquis++;
@@ -313,6 +319,7 @@ export default function VacationReportForm({
       acquis,
       enCours,
       nonAcquis,
+      nonMobilise,
       evaluatedDomainsCount: acquis + enCours + nonAcquis,
       compEarned: Number(compEarned.toFixed(2)),
       compEvaluatedMax,
@@ -347,7 +354,7 @@ export default function VacationReportForm({
 
     if (gradingSummary.evaluatedDomainsCount === 0) {
       setErrorMsg(
-        "Veuillez cocher au moins un domaine dans « 1. Compétences et connaissances abordées »."
+        "Veuillez évaluer au moins un domaine dans « 1. Compétences et connaissances abordées »."
       );
       return;
     }
@@ -407,7 +414,7 @@ export default function VacationReportForm({
     };
 
     const answersCompat: QuestionAnswerItem[] = competencyItems
-      .filter((c) => c.level !== "non_aborde")
+      .filter((c) => !isCompetencyExcludedFromScore(c.level))
       .map((c, idx) => ({
         questionId: idx + 1,
         category: c.domain,
@@ -801,7 +808,8 @@ export default function VacationReportForm({
                 <strong>3 pts</strong> : <strong>Acquis</strong> = totalité des
                 points · <strong>En cours</strong> = moitié des points ·{" "}
                 <strong>Non acquis</strong> = 0 pt. (Cliquez à nouveau sur une
-                case pour la décocher si non abordé.)
+                case pour la décocher.) <strong>Non mobilisé</strong> est exclu
+                du calcul et du barème.
               </p>
             </div>
 
@@ -819,6 +827,9 @@ export default function VacationReportForm({
               <span className="px-2 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200 font-bold">
                 {gradingSummary.nonAcquis} Non acquis
               </span>
+              <span className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 border border-slate-200 font-bold">
+                {gradingSummary.nonMobilise} Non mobilisé
+              </span>
             </div>
           </div>
 
@@ -831,6 +842,7 @@ export default function VacationReportForm({
                   <th className="py-3.5 px-3 text-center w-28">Acquis</th>
                   <th className="py-3.5 px-3 text-center w-28">En cours</th>
                   <th className="py-3.5 px-3 text-center w-28">Non acquis</th>
+                  <th className="py-3.5 px-3 text-center w-32">Non mobilisé</th>
                   <th className="py-3.5 px-4 text-right w-24">Note</th>
                 </tr>
               </thead>
@@ -925,8 +937,28 @@ export default function VacationReportForm({
                           </span>
                         </div>
                       </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <div className="flex flex-col items-center gap-0.5">
+                          <button
+                            type="button"
+                            aria-label={`${item.domain} : Non mobilisé (hors barème)`}
+                            aria-pressed={val === "non_mobilise"}
+                            onClick={() => toggleCompetency(item.key, "non_mobilise")}
+                            className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border-2 transition cursor-pointer ${
+                              val === "non_mobilise"
+                                ? "bg-slate-600 border-slate-600 text-white shadow-sm scale-105"
+                                : "bg-white border-slate-300 text-transparent hover:border-slate-500"
+                            }`}
+                          >
+                            <Ban className="w-4 h-4" strokeWidth={2.5} />
+                          </button>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            Hors barème
+                          </span>
+                        </div>
+                      </td>
                       <td className="py-2.5 px-4 text-right font-mono text-xs font-bold">
-                        {val === "non_aborde" ? (
+                        {isCompetencyExcludedFromScore(val) ? (
                           <span className="text-slate-300">—</span>
                         ) : (
                           <span
@@ -948,7 +980,7 @@ export default function VacationReportForm({
               </tbody>
               <tfoot>
                 <tr className="bg-[#0B1F3A]/5 border-t-2 border-slate-200 text-xs font-bold text-[#0B1F3A]">
-                  <td colSpan={4} className="py-3 px-5">
+                  <td colSpan={5} className="py-3 px-5">
                     Sous-total Section 1 — Compétences évaluées (
                     {gradingSummary.evaluatedDomainsCount} /{" "}
                     {COMPETENCY_DOMAINS.length} domaines abordés)

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Check, Minus, X, PenTool } from "lucide-react";
+import { Ban, Check, Minus, X, PenTool } from "lucide-react";
 import type { VacationReportDTO } from "@/types/panel";
 import {
   BEHAVIOR_LEVEL_META,
@@ -13,6 +13,7 @@ import {
   getBehaviorPoints,
   getCompetencyMaxByKey,
   getCompetencyPoints,
+  isCompetencyExcludedFromScore,
   type BehaviorLevel,
   type CompetencyLevel,
 } from "@/lib/ficheSuiviConstants";
@@ -86,7 +87,7 @@ export default function FicheSuiviDetail({
   const compEvalMax =
     f.competencyEvaluatedMax ??
     f.competencies.reduce((sum, c) => {
-      if (c.level === "non_aborde") return sum;
+      if (isCompetencyExcludedFromScore(c.level)) return sum;
       return sum + (c.maxPoints ?? getCompetencyMaxByKey(c.key));
     }, 0);
 
@@ -177,6 +178,7 @@ export default function FicheSuiviDetail({
                   <th className="py-2 px-2 text-center w-16">Acquis</th>
                   <th className="py-2 px-2 text-center w-16">En cours</th>
                   <th className="py-2 px-2 text-center w-20">Non acquis</th>
+                  <th className="py-2 px-2 text-center w-24">Non mobilisé</th>
                   <th className="py-2 px-3 text-right w-16">Note</th>
                 </tr>
               </thead>
@@ -222,8 +224,17 @@ export default function FicheSuiviDetail({
                           <span className="inline-block h-4 w-4 rounded border border-slate-300" />
                         )}
                       </td>
+                      <td className="py-1.5 px-2 text-center">
+                        {c.level === "non_mobilise" ? (
+                          <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-600 text-white" title="Hors barème">
+                            <Ban className="w-3.5 h-3.5" />
+                          </span>
+                        ) : (
+                          <span className="inline-block h-4 w-4 rounded border border-slate-300" />
+                        )}
+                      </td>
                       <td className="py-1.5 px-3 text-right font-mono text-[11px] font-bold">
-                        {c.level === "non_aborde" ? (
+                        {isCompetencyExcludedFromScore(c.level) ? (
                           <span className="text-slate-300">—</span>
                         ) : (
                           <span

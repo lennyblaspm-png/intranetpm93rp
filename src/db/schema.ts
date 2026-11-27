@@ -26,7 +26,7 @@ export interface QuestionAnswerItem {
 export interface CompetencyRatingItem {
   key: string;
   domain: string;
-  level: "acquis" | "en_cours" | "non_acquis" | "non_aborde";
+  level: "acquis" | "en_cours" | "non_acquis" | "non_mobilise" | "non_aborde";
   maxPoints?: number;
   earnedPoints?: number;
 }

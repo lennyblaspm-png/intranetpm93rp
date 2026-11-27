@@ -37,8 +37,17 @@ export const BEHAVIOR_MAX_TOTAL = BEHAVIOR_CRITERIA.reduce(
 
 export const FICHE_MAX_SCORE = COMPETENCY_MAX_TOTAL + BEHAVIOR_MAX_TOTAL; // 50 pts
 
-export type CompetencyLevel = "acquis" | "en_cours" | "non_acquis" | "non_aborde";
+export type CompetencyLevel =
+  | "acquis"
+  | "en_cours"
+  | "non_acquis"
+  | "non_mobilise"
+  | "non_aborde";
 export type BehaviorLevel = "exemplaire" | "satisfaisant" | "a_ameliorer" | "insuffisant";
+
+export function isCompetencyExcludedFromScore(level: CompetencyLevel): boolean {
+  return level === "non_aborde" || level === "non_mobilise";
+}
 
 export function getCompetencyPoints(
   level: CompetencyLevel,

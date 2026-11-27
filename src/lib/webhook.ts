@@ -16,6 +16,7 @@ import {
   getBehaviorPoints,
   getCompetencyMaxByKey,
   getCompetencyPoints,
+  isCompetencyExcludedFromScore,
   type BehaviorLevel,
   type CompetencyLevel,
 } from "./ficheSuiviConstants";
@@ -184,6 +185,7 @@ export function buildVacationReportEmbed(params: {
     const acquis = formData.competencies.filter((c) => c.level === "acquis");
     const enCours = formData.competencies.filter((c) => c.level === "en_cours");
     const nonAcquis = formData.competencies.filter((c) => c.level === "non_acquis");
+    const nonMobilise = formData.competencies.filter((c) => c.level === "non_mobilise");
 
     const compEarned =
       formData.competencyPoints ??
@@ -194,7 +196,7 @@ export function buildVacationReportEmbed(params: {
     const compEvalMax =
       formData.competencyEvaluatedMax ??
       formData.competencies.reduce((sum, c) => {
-        if (c.level === "non_aborde") return sum;
+        if (isCompetencyExcludedFromScore(c.level)) return sum;
         return sum + (c.maxPoints ?? getCompetencyMaxByKey(c.key));
       }, 0);
 
@@ -211,6 +213,9 @@ export function buildVacationReportEmbed(params: {
     const compSummaryLines = [
       `🎯 **Sous-total : ${formatPts(compEarned)} / ${formatPts(compEvalMax)} pts** *(barème complet : ${COMPETENCY_MAX_TOTAL} pts)*`,
       `✅ **Acquis (${acquis.length})** · 🟡 **En cours (${enCours.length})** · ❌ **Non acquis (${nonAcquis.length})**`,
+      nonMobilise.length > 0
+        ? `⚪ **Non mobilisé, hors barème (${nonMobilise.length})** : ${nonMobilise.map((c) => c.domain).join(", ")}`
+        : null,
       nonAcquis.length > 0
         ? `❌ Non acquis : ${nonAcquis
             .map((c) => `${c.domain} (0/${c.maxPoints ?? getCompetencyMaxByKey(c.key)})`)

@@ -23,6 +23,7 @@ import {
   getBehaviorPoints,
   getCompetencyMaxByKey,
   getCompetencyPoints,
+  isCompetencyExcludedFromScore,
   type BehaviorLevel,
   type CompetencyLevel,
 } from "@/lib/ficheSuiviConstants";
@@ -104,7 +105,7 @@ export async function POST(request: Request) {
         const maxPts = getCompetencyMaxByKey(c.key);
         const lvl = (c.level || "non_aborde") as CompetencyLevel;
         const earned = getCompetencyPoints(lvl, maxPts);
-        if (lvl !== "non_aborde") {
+        if (!isCompetencyExcludedFromScore(lvl)) {
           compEvalMax += maxPts;
           compEarned += earned;
         }
