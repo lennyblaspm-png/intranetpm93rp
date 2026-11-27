@@ -3,7 +3,7 @@
   "crons": [
     {
       "path": "/api/cron/trainee-channel-deletions",
-      "schedule": "*/15 * * * *"
+      "schedule": "0 7 * * *"
     }
   ]
 }
