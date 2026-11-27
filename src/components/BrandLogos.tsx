@@ -12,7 +12,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
  * Ils sont détectés automatiquement (aucune modification de code nécessaire).
  */
 
-const POLICE_RATIO = 0.8; // largeur / hauteur (écusson)
+const POLICE_RATIO = 1; // le nouvel emblème est carré
 const CNFPT_RATIO = 1.251;
 
 /* ------------------------------------------------------------------ */

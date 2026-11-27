@@ -451,6 +451,7 @@ export default function LoginGate({
         <span>
           Bot Discord associé · Espaces Stagiaires &amp; Tuteurs · Barème /50
         </span>
+        <span className="text-slate-500">by Lenny BLAS</span>
       </footer>
     </div>
   );

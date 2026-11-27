@@ -741,6 +741,7 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
             Bot Discord associé · Rapports sécurisés (Police municipale) · Suivi
             Stagiaires &amp; Tuteurs
           </span>
+          <span className="text-slate-500">by Lenny BLAS</span>
         </div>
       </footer>
     </div>
