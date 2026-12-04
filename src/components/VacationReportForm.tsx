@@ -49,6 +49,7 @@ interface VacationReportFormProps {
   currentUser: OfficerDTO;
   officers: OfficerDTO[];
   questions?: EvaluationQuestionDTO[];
+  initialTraineeId?: number | null;
   onReportSubmitted?: () => Promise<void>;
 }
 
@@ -165,11 +166,12 @@ export default function VacationReportForm({
   currentUser,
   officers,
   onReportSubmitted,
+  initialTraineeId,
 }: VacationReportFormProps) {
   const trainees = useMemo(() => {
     return officers
       .filter((o) =>
-        o.roleType === "stagiaire" &&
+        (o.roleType === "stagiaire" || o.hasDiscordTraineeRole) &&
         o.stageStatus !== "titularise"
       )
       .map((st) => ({
@@ -242,10 +244,14 @@ export default function VacationReportForm({
   } | null>(null);
 
   useEffect(() => {
+    if (initialTraineeId && trainees.some((trainee) => trainee.id === initialTraineeId)) {
+      setTraineeId(initialTraineeId);
+      return;
+    }
     if (trainees.length > 0 && !trainees.some((t) => t.id === traineeId)) {
       setTraineeId(trainees[0].id);
     }
-  }, [trainees, traineeId]);
+  }, [trainees, traineeId, initialTraineeId]);
 
   const selectedTrainee = useMemo(
     () => trainees.find((t) => t.id === traineeId) || null,

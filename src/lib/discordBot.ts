@@ -123,6 +123,7 @@ async function discordBotRequest<T>(
 
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bot ${token}`);
+  headers.set("User-Agent", "DiscordBot (https://intranet-pm.vercel.app, 1.0)");
   if (!headers.has("Content-Type") && init?.body) {
     headers.set("Content-Type", "application/json");
   }
@@ -159,8 +160,8 @@ async function discordBotRequest<T>(
 
 export async function sendTitularisationRequestToDiscord(
   request: TitularisationRequest,
-  traineeChannelId: string,
-  tutorDiscordId: string
+  channelId: string,
+  tutorRoleId: string
 ): Promise<string> {
   const embeds = [
     TITULARISATION_QUESTIONS.slice(0, 4),
@@ -180,12 +181,12 @@ export async function sendTitularisationRequestToDiscord(
   }));
 
   const message = await discordBotRequest<{ id: string }>(
-    `/channels/${traineeChannelId}/messages`,
+    `/channels/${channelId}/messages`,
     {
       method: "POST",
       body: JSON.stringify({
-        content: `<@${tutorDiscordId}> — nouvelle demande de titularisation à examiner.`,
-        allowed_mentions: { parse: [], users: [tutorDiscordId], roles: [] },
+        content: `<@&${tutorRoleId}> — nouvelle demande de titularisation à examiner.`,
+        allowed_mentions: { parse: [], users: [], roles: [tutorRoleId] },
         embeds,
       }),
     }

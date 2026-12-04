@@ -53,6 +53,7 @@ async function discordRequest<T>(path: string, init: RequestInit = {}): Promise<
   if (!token) throw new Error("Le jeton du bot Discord n'est pas configuré.");
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bot ${token}`);
+  headers.set("User-Agent", "DiscordBot (https://intranet-pm.vercel.app, 1.0)");
   if (init.body) headers.set("Content-Type", "application/json");
   const res = await fetch(`https://discord.com/api/v10${path}`, {
     ...init, headers, cache: "no-store", signal: AbortSignal.timeout(8000),

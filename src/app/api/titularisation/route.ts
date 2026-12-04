@@ -90,7 +90,6 @@ export async function GET() {
     const requests = await db
       .select()
       .from(titularisationRequests)
-      .where(eq(titularisationRequests.tutorId, currentUser.id))
       .orderBy(desc(titularisationRequests.createdAt), desc(titularisationRequests.id));
     return NextResponse.json({ requests });
   }
@@ -141,28 +140,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Votre demande est déjà en attente de correction par votre tuteur." }, { status: 409 });
     }
 
-    const [tutor] = currentUser.assignedTutorId
-      ? await db
-          .select()
-          .from(officers)
-          .where(eq(officers.id, currentUser.assignedTutorId))
-          .limit(1)
-      : [];
-    if (!tutor || !tutor.active || !tutor.hasDiscordTutorRole) {
-      return NextResponse.json({ error: "Aucun tuteur actif ne vous est actuellement attribué." }, { status: 409 });
+    const tutorRoleId = process.env.DISCORD_TUTOR_ROLE_ID?.trim();
+    const transmissionChannelId = process.env.DISCORD_CHANNEL_TITULARISATION_ID?.trim() || "1578555038769487943";
+    if (!tutorRoleId || !/^\d{16,22}$/.test(tutorRoleId)) {
+      return NextResponse.json({ error: "Le rôle Discord Tuteur n’est pas configuré." }, { status: 503 });
     }
-    if (!tutor.discordId || !/^\d{16,22}$/.test(tutor.discordId)) {
-      return NextResponse.json({ error: "Votre tuteur n’a pas encore lié son compte Discord." }, { status: 409 });
-    }
-    if (!currentUser.traineeChannelId || !/^\d{16,22}$/.test(currentUser.traineeChannelId)) {
-      return NextResponse.json({ error: "Votre salon Discord de suivi n’est pas encore configuré." }, { status: 409 });
+    if (!/^\d{16,22}$/.test(transmissionChannelId)) {
+      return NextResponse.json({ error: "Le salon Transmission n’est pas configuré." }, { status: 503 });
     }
 
     const [created] = await db
       .insert(titularisationRequests)
       .values({
         traineeId: currentUser.id,
-        tutorId: tutor.id,
+        // 0 représente la file d’attente commune, sans attribution à un tuteur.
+        tutorId: 0,
         firstName: currentUser.firstName,
         lastName: currentUser.lastName,
         grade: currentUser.grade,
@@ -175,8 +167,8 @@ export async function POST(request: Request) {
     try {
       messageId = await sendTitularisationRequestToDiscord(
         created,
-        currentUser.traineeChannelId,
-        tutor.discordId
+        transmissionChannelId,
+        tutorRoleId
       );
     } catch (error) {
       await db
@@ -221,8 +213,7 @@ export async function PATCH(request: Request) {
       .select()
       .from(titularisationRequests)
       .where(and(
-        eq(titularisationRequests.id, requestId),
-        eq(titularisationRequests.tutorId, currentUser.id)
+        eq(titularisationRequests.id, requestId)
       ))
       .limit(1);
     if (!titularisationRequest) {
@@ -290,7 +281,6 @@ export async function PATCH(request: Request) {
         })
         .where(and(
           eq(titularisationRequests.id, titularisationRequest.id),
-          eq(titularisationRequests.tutorId, currentUser.id),
           isNull(titularisationRequests.oralEvaluatedAt)
         ))
         .returning();
@@ -341,7 +331,6 @@ export async function PATCH(request: Request) {
       })
       .where(and(
         eq(titularisationRequests.id, titularisationRequest.id),
-        eq(titularisationRequests.tutorId, currentUser.id),
         eq(titularisationRequests.status, "en_attente")
       ))
       .returning();

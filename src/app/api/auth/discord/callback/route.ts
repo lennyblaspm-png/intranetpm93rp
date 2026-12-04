@@ -42,7 +42,8 @@ export async function GET(request: NextRequest) {
   const policeRoleId = process.env.DISCORD_POLICE_ROLE_ID?.trim();
   const tutorRoleId = process.env.DISCORD_TUTOR_ROLE_ID?.trim();
   const responsableRoleId = getResponsableRoleId();
-  const stagiaireRoleId = process.env.DISCORD_STAGIAIRE_ROLE_ID?.trim();
+  const stagiaireRoleId =
+    process.env.DISCORD_STAGIAIRE_ROLE_ID?.trim() || "1489721159766507572";
 
   if (!clientId || !clientSecret || !guildId) {
     return fail("oauth_incomplete");
@@ -137,7 +138,13 @@ export async function GET(request: NextRequest) {
       .where(eq(officers.discordId, user.id))
       .limit(1);
 
-    if (policeRoleId && !hasPolice) {
+    if (
+      policeRoleId &&
+      !hasPolice &&
+      !hasTutor &&
+      !isResponsable &&
+      !hasStagiaire
+    ) {
       if (officer) await deleteOfficerForLostPoliceRole(officer.id);
       return fail("missing_police_role");
     }
@@ -145,9 +152,8 @@ export async function GET(request: NextRequest) {
       return fail("missing_discord_role");
     }
 
-    // Un dossier existant n'est lié que par l'ID Discord stable, jamais par le pseudo.
-    // Les stagiaires doivent être ajoutés par le responsable avec leur ID Discord.
-    if (!officer && hasStagiaire) return fail("trainee_not_linked");
+    // Le rôle Stagiaire crée automatiquement le dossier à la première connexion.
+    // Le pseudo doit fournir une identité complète au format grade | RIO | NOM.P.
     if (!officer && !discordIdentity) return fail("discord_nickname_format");
 
     const roleType = isResponsable
