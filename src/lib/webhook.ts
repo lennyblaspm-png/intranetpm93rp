@@ -133,7 +133,7 @@ export function buildVacationReportEmbed(params: {
   referenceCode: string;
   evaluatorLabel: string;
   trainee: Officer;
-  tutor: Officer;
+  tutor?: Officer | null;
   patrolCallsign: string;
   sector: string;
   shiftDate: string;
@@ -161,7 +161,7 @@ export function buildVacationReportEmbed(params: {
   } = params;
 
   const traineeDisplay = formatGradeRioNomP(trainee);
-  const tutorDisplay = formatGradeRioNomP(tutor);
+  const recipientLabel = tutor ? formatGradeRioNomP(tutor) : "Forum de suivi des stagiaires";
 
   const recLabel =
     recommendation === "favorable"
@@ -177,9 +177,7 @@ export function buildVacationReportEmbed(params: {
       ? "#D97706"
       : "#B91C1C";
 
-  const channelLabel =
-    tutor.personalChannelName ||
-    `#dossier-tuteur-${tutor.lastName.toLowerCase()}`;
+  const channelLabel = tutor?.personalChannelName || "#forum-stagiaires";
 
   if (formData) {
     const acquis = formData.competencies.filter((c) => c.level === "acquis");
@@ -334,7 +332,7 @@ export function buildVacationReportEmbed(params: {
       fields,
       footerText: `${
         formData.signatureDataUrl ? "✍️ Fiche signée par " : "Rédigée par "
-      }${evaluatorLabel} • Destinataire : ${tutorDisplay}`,
+      }${evaluatorLabel} • Destinataire : ${recipientLabel}`,
       timestampIso: new Date().toISOString(),
     };
   }
@@ -358,7 +356,7 @@ export function buildVacationReportEmbed(params: {
     username: "Secrétariat Tutorat — Police Municipale",
     channelLabel,
     title: `📋 Rapport de Vacation ${referenceCode} — ${traineeDisplay}`,
-    description: `Un nouveau rapport de vacation a été transmis dans votre espace personnel de tuteur suite à une patrouille effectuée avec votre Gardien Stagiaire.`,
+    description: `Nouvelle fiche de vacation publiée dans le forum de suivi du Gardien Stagiaire.`,
     colorHex,
     fields: [
       {
@@ -392,7 +390,7 @@ export function buildVacationReportEmbed(params: {
         inline: false,
       },
     ],
-    footerText: `Police Municipale RP • Cellule Formation & Tutorat • Destinataire : ${tutorDisplay}`,
+    footerText: `Police Municipale RP • Suivi de formation • Forum : ${recipientLabel}`,
     timestampIso: new Date().toISOString(),
   };
 }

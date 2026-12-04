@@ -3,7 +3,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Send,
-  UserCheck,
   ShieldAlert,
   Clock,
   Calendar,
@@ -168,16 +167,10 @@ export default function VacationReportForm({
   onReportSubmitted,
 }: VacationReportFormProps) {
   const trainees = useMemo(() => {
-    const tutorById = new Map(
-      officers
-        .filter((o) => o.hasDiscordTutorRole)
-        .map((t) => [t.id, formatGradeRioNomP(t)])
-    );
     return officers
       .filter((o) =>
         o.roleType === "stagiaire" &&
-        o.stageStatus !== "titularise" &&
-        (!currentUser.hasDiscordTutorRole || o.assignedTutorId === currentUser.id)
+        o.stageStatus !== "titularise"
       )
       .map((st) => ({
         id: st.id,
@@ -188,14 +181,8 @@ export default function VacationReportForm({
         firstName: st.firstName,
         lastName: st.lastName,
         stageStatus: st.stageStatus,
-        hasAssignedTutor: Boolean(
-          st.assignedTutorId && tutorById.has(st.assignedTutorId)
-        ),
-        assignedTutorLabel: st.assignedTutorId
-          ? tutorById.get(st.assignedTutorId) ?? null
-          : null,
       }));
-  }, [officers, currentUser.hasDiscordTutorRole, currentUser.id]);
+  }, [officers]);
 
   // En-tête fiche
   const [traineeId, setTraineeId] = useState<number>(trainees[0]?.id ?? 0);
@@ -250,8 +237,8 @@ export default function VacationReportForm({
     referenceCode: string;
     traineeLabel: string;
     score: number;
-    transmittedToTutor: string | null;
-    webhookDeliveryMode: string | null;
+    forumDelivery: { forumName: string; tag: string } | null;
+    forumError: string | null;
   } | null>(null);
 
   useEffect(() => {
@@ -463,8 +450,8 @@ export default function VacationReportForm({
         referenceCode: data.report.referenceCode,
         traineeLabel: selectedTrainee.displayLabel,
         score: data.report.overallScore,
-        transmittedToTutor: data.transmittedToTutor,
-        webhookDeliveryMode: data.webhookDeliveryMode,
+        forumDelivery: data.forumDelivery,
+        forumError: data.forumError,
       });
 
       setCompetencies(createInitialCompetencies());
@@ -499,7 +486,7 @@ export default function VacationReportForm({
             </span>
             <div className="space-y-1 text-sm text-emerald-950">
               <p className="font-bold text-base">
-                Fiche de suivi {successReceipt.referenceCode} signée et transmise
+                Fiche de suivi {successReceipt.referenceCode} enregistrée
                 ({successReceipt.score}/{FICHE_MAX_SCORE}) !
               </p>
               <p>
@@ -508,26 +495,20 @@ export default function VacationReportForm({
                   {successReceipt.traineeLabel}
                 </strong>
               </p>
-              {successReceipt.transmittedToTutor ? (
+              {successReceipt.forumDelivery ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-emerald-800 pt-0.5">
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 border border-emerald-300">
-                    <UserCheck className="w-3.5 h-3.5" />
-                    Déposée dans l&apos;espace personnel de{" "}
-                    {successReceipt.transmittedToTutor}
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    Publiée dans #{successReceipt.forumDelivery.forumName}
                   </span>
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-100 text-sky-900 border border-sky-300">
                     <Webhook className="w-3.5 h-3.5" />
-                    {successReceipt.webhookDeliveryMode === "discord_live" || successReceipt.webhookDeliveryMode === "discord_bot_live"
-                      ? "Notification envoyée sur Discord"
-                      : successReceipt.webhookDeliveryMode === "erreur_webhook"
-                      ? "Erreur d'envoi Discord"
-                      : "Enregistré sur le site — Discord non confirmé"}
+                    Tag : {successReceipt.forumDelivery.tag}
                   </span>
                 </div>
               ) : (
                 <p className="text-xs text-amber-800 bg-amber-100/80 border border-amber-200 px-3 py-1 rounded-lg inline-block mt-1">
-                  Ce stagiaire n&apos;a pas encore de tuteur associé : la fiche est
-                  archivée et sera transmise dès son association au tableau.
+                  Fiche enregistrée sur le site. Publication forum impossible : {successReceipt.forumError || "erreur Discord inconnue"}
                 </p>
               )}
             </div>
@@ -615,28 +596,18 @@ export default function VacationReportForm({
                       {trainees.map((st) => (
                         <option key={st.id} value={st.id}>
                           {st.displayLabel}
-                          {st.assignedTutorLabel
-                            ? ` — Tuteur : ${st.assignedTutorLabel}`
-                            : " — (Sans tuteur)"}
                         </option>
                       ))}
                     </select>
 
                     {selectedTrainee && (
-                      <div
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 ${
-                          selectedTrainee.hasAssignedTutor
-                            ? "bg-sky-50/70 border-sky-200 text-[#0B1F3A]"
-                            : "bg-amber-50 border-amber-200 text-amber-900"
-                        }`}
-                      >
+                      <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 text-[#0B1F3A]">
                         <div>
                           <span className="text-[10px] font-mono uppercase text-slate-500 block">
-                            Destinataire automatique (Espace perso + Webhook)
+                            Publication automatique
                           </span>
                           <strong className="font-mono">
-                            {selectedTrainee.assignedTutorLabel ||
-                              "Aucun tuteur associé pour le moment"}
+                            Forum de suivi des stagiaires
                           </strong>
                         </div>
                         <Webhook className="w-4 h-4 text-[#1D63B8] shrink-0" />
@@ -646,11 +617,11 @@ export default function VacationReportForm({
                 )}
               </div>
 
-              {/* Tuteur / Encadrant */}
+              {/* Agent rédacteur */}
               <div className="space-y-3 rounded-xl bg-slate-50 border border-slate-200 p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-[#0B1F3A]">
-                    Tuteur / Encadrant (Agent rédacteur) *
+                    Agent Police municipale rédacteur *
                   </span>
                   <span className="text-[10px] font-mono text-[#1D63B8] font-bold">
                     GRADE | RIO | NOM.P

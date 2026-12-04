@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
-  dossierTransmissions,
   officers,
   vacationReports,
   type FicheSuiviData,
@@ -12,10 +11,9 @@ import { getAuthenticatedOfficer } from "@/lib/auth";
 import { ensureSeeded } from "@/lib/seed";
 import {
   buildVacationReportEmbed,
-  dispatchToTutorWebhook,
 } from "@/lib/webhook";
 import { computeNomP, formatGradeRioNomP } from "@/lib/formatOfficer";
-import { isDiscordBotConfigured, provisionTutorTransmissionChannel } from "@/lib/discordBot";
+import { isDiscordBotConfigured, publishTraineeReportToForum } from "@/lib/discordBot";
 import {
   BEHAVIOR_MAX_TOTAL,
   FICHE_MAX_SCORE,
@@ -56,11 +54,11 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!currentUser.hasDiscordPoliceRole && !currentUser.hasDiscordTutorRole) {
+  if (!currentUser.hasDiscordPoliceRole) {
     return NextResponse.json(
       {
         error:
-          "Accès refusé : le rôle Discord « Police municipale » ou « Tuteur » est requis pour évaluer une vacation.",
+          "Accès refusé : le rôle Discord « Police municipale » est requis pour évaluer une vacation.",
       },
       { status: 403 }
     );
@@ -247,29 +245,8 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    if (currentUser.hasDiscordTutorRole && trainee.assignedTutorId !== currentUser.id) {
-      return NextResponse.json(
-        { error: "Un tuteur ne peut évaluer que la vacation d’un stagiaire qui lui est attribué." },
-        { status: 403 }
-      );
-    }
-
-    let assignedTutor = null;
-    if (trainee.assignedTutorId) {
-      const [foundTutor] = await db
-        .select()
-        .from(officers)
-        .where(eq(officers.id, trainee.assignedTutorId))
-        .limit(1);
-      if (foundTutor && foundTutor.active) {
-        assignedTutor = foundTutor;
-      }
-    }
-
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
     const referenceCode = `VAC-${new Date().getFullYear()}-${randomSuffix}`;
-    const traineeDisplay = formatGradeRioNomP(trainee);
-
     const [createdReport] = await db
       .insert(vacationReports)
       .values({
@@ -280,7 +257,7 @@ export async function POST(request: Request) {
         evaluatorRio,
         evaluatorName,
         traineeId: trainee.id,
-        recipientTutorId: assignedTutor?.id ?? null,
+        recipientTutorId: null,
         patrolCallsign,
         sector,
         shiftDate,
@@ -295,54 +272,47 @@ export async function POST(request: Request) {
       })
       .returning();
 
-    let webhookResult = null;
-    if (assignedTutor) {
-      if (!assignedTutor.personalChannelId && !assignedTutor.personalWebhookUrl && isDiscordBotConfigured()) {
-        const provision = await provisionTutorTransmissionChannel(assignedTutor);
-        assignedTutor = provision.officer;
+    const embed = buildVacationReportEmbed({
+      referenceCode,
+      evaluatorLabel,
+      trainee,
+      tutor: null,
+      patrolCallsign,
+      sector,
+      shiftDate,
+      shiftHours,
+      overallScore,
+      recommendation,
+      generalObservation,
+      answers,
+      formData,
+    });
+
+    let forumResult: Awaited<ReturnType<typeof publishTraineeReportToForum>> | null = null;
+    let forumError: string | null = null;
+    if (isDiscordBotConfigured()) {
+      try {
+        forumResult = await publishTraineeReportToForum({
+          trainee,
+          evaluatorId,
+          vacationReportId: createdReport.id,
+          referenceCode,
+          recommendation,
+          embed,
+        });
+      } catch (error) {
+        forumError = error instanceof Error ? error.message : "La publication Discord a échoué.";
       }
-      await db.insert(dossierTransmissions).values({
-        tutorId: assignedTutor.id,
-        traineeId: trainee.id,
-        vacationReportId: createdReport.id,
-        transmittedById: evaluatorId,
-        transmissionType: "nouveau_rapport",
-        title: `Fiche de suivi ${referenceCode} — ${traineeDisplay} (${overallScore}/${FICHE_MAX_SCORE})`,
-        summary: `Rédigée et signée par ${evaluatorLabel} • Vacation ${patrolCallsign} (${shiftDate} · ${shiftHours}).`,
-        isRead: false,
-      });
-
-      const embed = buildVacationReportEmbed({
-        referenceCode,
-        evaluatorLabel,
-        trainee,
-        tutor: assignedTutor,
-        patrolCallsign,
-        sector,
-        shiftDate,
-        shiftHours,
-        overallScore,
-        recommendation,
-        generalObservation,
-        answers,
-        formData,
-      });
-
-      webhookResult = await dispatchToTutorWebhook({
-        tutor: assignedTutor,
-        trainee,
-        vacationReportId: createdReport.id,
-        embed,
-      });
+    } else {
+      forumError = "Le bot Discord n'est pas configuré.";
     }
 
     return NextResponse.json({
       ok: true,
       report: createdReport,
-      transmittedToTutor: assignedTutor
-        ? formatGradeRioNomP(assignedTutor)
-        : null,
-      webhookDeliveryMode: webhookResult?.deliveryMode ?? null,
+      transmittedToTutor: null,
+      forumDelivery: forumResult,
+      forumError,
     });
   } catch {
     return NextResponse.json(
@@ -385,35 +355,17 @@ export async function PATCH(request: Request) {
       .where(eq(officers.id, report.traineeId))
       .limit(1);
 
-    if (
-      !currentUser.hasDiscordTutorRole ||
-      (!currentUser.isRecruitmentHead &&
-        subject?.assignedTutorId !== currentUser.id)
-    ) {
+    if (!currentUser.hasDiscordPoliceRole && !currentUser.isRecruitmentHead) {
       return NextResponse.json(
-        { error: "Accès réservé au tuteur référent." },
+        { error: "Accès réservé à la Police municipale." },
         { status: 403 }
       );
     }
 
     if (action === "resend_webhook") {
-      const tutorId = subject?.assignedTutorId || report.recipientTutorId;
-      if (!tutorId || !subject) {
+      if (!subject) {
         return NextResponse.json(
-          { error: "Ce Gardien Stagiaire n'a pas encore de tuteur associé." },
-          { status: 400 }
-        );
-      }
-
-      const [tutor] = await db
-        .select()
-        .from(officers)
-        .where(eq(officers.id, tutorId))
-        .limit(1);
-
-      if (!tutor) {
-        return NextResponse.json(
-          { error: "Tuteur introuvable." },
+          { error: "Le stagiaire de cette fiche est introuvable." },
           { status: 404 }
         );
       }
@@ -433,7 +385,7 @@ export async function PATCH(request: Request) {
         referenceCode: report.referenceCode,
         evaluatorLabel: evalLabel,
         trainee: subject,
-        tutor,
+        tutor: null,
         patrolCallsign: report.patrolCallsign,
         sector: report.sector,
         shiftDate: report.shiftDate,
@@ -445,10 +397,12 @@ export async function PATCH(request: Request) {
         formData: report.formDataJson,
       });
 
-      const dispatch = await dispatchToTutorWebhook({
-        tutor,
-        trainee: subject,
+      const dispatch = await publishTraineeReportToForum({
+        evaluatorId: currentUser.id,
         vacationReportId: report.id,
+        trainee: subject,
+        referenceCode: report.referenceCode,
+        recommendation: report.recommendation,
         embed,
       });
 

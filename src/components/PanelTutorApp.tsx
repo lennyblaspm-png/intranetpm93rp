@@ -11,7 +11,6 @@ import {
   FilePlus2,
   FolderKanban,
   GraduationCap,
-  Link2,
   LogOut,
   RefreshCw,
   ShieldCheck,
@@ -24,7 +23,6 @@ import LoginGate from "./LoginGate";
 import VacationReportForm from "./VacationReportForm";
 import TutorPersonalSpace from "./TutorPersonalSpace";
 import TraineePersonalSpace from "./TraineePersonalSpace";
-import TutorAssociationBoard from "./TutorAssociationBoard";
 import TraineeManagementTab from "./TraineeManagementTab";
 import AccountsManagementTab from "./AccountsManagementTab";
 import DiscordBotTab from "./DiscordBotTab";
@@ -38,7 +36,6 @@ interface Props {
 
 type ActiveTab =
   | "espace_stagiaire"
-  | "tableau_associations"
   | "gestion_stagiaires"
   | "comptes_tuteurs"
   | "bot_discord"
@@ -128,7 +125,8 @@ function NavTabs({
 
 function getDefaultTab(boot: BootstrapPayload): ActiveTab {
   const u = boot.currentUser;
-  if (u.isRecruitmentHead) return "tableau_associations";
+  if (u.isRecruitmentHead) return "gestion_stagiaires";
+  if (u.hasDiscordPoliceRole) return "nouveau_rapport";
   if (u.hasDiscordTutorRole) return "espace_tuteur";
   if (
     u.roleType === "stagiaire" ||
@@ -136,7 +134,6 @@ function getDefaultTab(boot: BootstrapPayload): ActiveTab {
     u.stageStatus === "titularise"
   )
     return "espace_stagiaire";
-  if (u.hasDiscordPoliceRole) return "nouveau_rapport";
   return "registre";
 }
 
@@ -145,7 +142,7 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
   const [panelData, setPanelData] = useState<BootstrapPayload | null>(null);
   const [discordStatus, setDiscordStatus] =
     useState<DiscordConfigStatusDTO | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("tableau_associations");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("gestion_stagiaires");
   const [refreshing, setRefreshing] = useState(false);
 
   const loadBootstrapData = useCallback(async (): Promise<void> => {
@@ -266,13 +263,6 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
 
   const unread = myTransmissions.filter((t) => !t.isRead).length;
   const trainees = officers.filter((o) => o.roleType === "stagiaire");
-  const tutors = officers.filter((o) => o.hasDiscordTutorRole);
-  const unassigned = trainees.filter(
-    (o) => !o.assignedTutorId && o.stageStatus !== "titularise"
-  ).length;
-  const myTrainees = trainees.filter(
-    (o) => o.assignedTutorId === currentUser.id
-  ).length;
   const myTraineeReportsCount = reports.filter(
     (r) => r.traineeId === currentUser.id
   ).length;
@@ -293,12 +283,6 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
       : []),
     ...(isHead
       ? [
-          {
-            id: "tableau_associations" as ActiveTab,
-            label: "Tableau Tuteurs / Stagiaires",
-            icon: Link2,
-            badge: unassigned,
-          },
           {
             id: "gestion_stagiaires" as ActiveTab,
             label: "Gestion des stagiaires",
@@ -327,20 +311,11 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
           },
         ]
       : []),
-    ...(isTutor && !isHead
-      ? [
-          {
-            id: "tableau_associations" as ActiveTab,
-            label: "Tableau Tuteurs / Stagiaires",
-            icon: Link2,
-          },
-        ]
-      : []),
-    ...((isPolice || isTutor) && !isTrainee
+    ...(isPolice && !isTrainee
       ? [
           {
             id: "nouveau_rapport" as ActiveTab,
-            label: isTutor ? "Évaluer une vacation (/50)" : "Remplir un rapport (/50)",
+            label: "Remplir un rapport (/50)",
             icon: FilePlus2,
           },
         ]
@@ -363,7 +338,6 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
 
   const title: Record<ActiveTab, string> = {
     espace_stagiaire: "Mon Espace Personnel Stagiaire",
-    tableau_associations: "Tableau Tuteurs ↔ Gardiens Stagiaires",
     gestion_stagiaires: "Gestion des Gardiens Stagiaires",
     comptes_tuteurs: "Comptes & Rôles Police Municipale",
     bot_discord: "Bot Discord & Gestion Automatique des Salons",
@@ -378,8 +352,6 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
   const subtitles: Record<ActiveTab, string> = {
     espace_stagiaire:
       "Consultez vos résultats, votre suivi et votre salon Discord, ou demandez votre titularisation.",
-    tableau_associations:
-      "Associez chaque Gardien Stagiaire (GRADE | RIO | NOM.P) à son Tuteur Référent.",
     gestion_stagiaires:
       "Ajoutez les Gardiens Stagiaires (salon suivi créé auto par le Bot) et validez leur titularisation (suppression auto du salon).",
     comptes_tuteurs:
@@ -553,22 +525,16 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
                 <AnimatedNumber value={trainees.length} pad={2} />
               </span>
               <span className="metric-label">Gardiens stagiaires</span>
-              <span className="metric-foot text-cyan-700">
-                <ArrowUpRight size={12} /> {unassigned} à associer
-              </span>
+              <span className="metric-foot text-cyan-700">Suivi direct dans le forum</span>
             </div>
 
             <div className="metric-card animate-rise" style={delay(1)}>
               <span className="metric-icon bg-violet-50 text-violet-700">
                 <Users size={19} />
               </span>
-              <span className="metric-value">
-                <AnimatedNumber value={tutors.length} pad={2} />
-              </span>
-              <span className="metric-label">Tuteurs actifs</span>
-              <span className="metric-foot text-violet-700">
-                <ShieldCheck size={12} /> {myTrainees} suivi(s) par moi
-              </span>
+              <span className="metric-value"><AnimatedNumber value={reports.length} pad={2} /></span>
+              <span className="metric-label">Rapports de vacation</span>
+              <span className="metric-foot text-violet-700"><ShieldCheck size={12} /> Envoyés par la Police municipale</span>
             </div>
 
             <div className="metric-card animate-rise" style={delay(2)}>
@@ -653,15 +619,6 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
               progressReviews={progressReviews}
               titularisationRequests={panelData.titularisationRequests}
               traineeChannelMessages={traineeChannelMessages}
-              onRefresh={loadBootstrapData}
-            />
-          )}
-
-          {visibleTab === "tableau_associations" && (isHead || isTutor) && (
-            <TutorAssociationBoard
-              currentUser={currentUser}
-              officers={officers}
-              reports={reports}
               onRefresh={loadBootstrapData}
             />
           )}

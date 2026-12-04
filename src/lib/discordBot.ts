@@ -11,7 +11,7 @@ import {
 import { and, eq, lte } from "drizzle-orm";
 import { formatGradeRioNomP } from "./formatOfficer";
 import { isValidDiscordWebhookUrl } from "./webhook";
-import { getDiscordCategories } from "./discordConfig";
+import { getDiscordCategories, getTraineeReportForumId } from "./discordConfig";
 import { TITULARISATION_QUESTIONS } from "./titularisation";
 import { provisionTraineeProgressChannel } from "./discordChannels";
 export { provisionTutorTransmissionChannel, provisionTraineeProgressChannel } from "./discordChannels";
@@ -191,6 +191,91 @@ export async function sendTitularisationRequestToDiscord(
     }
   );
   return message.id;
+}
+
+/** Publie chaque fiche dans le forum commun des stagiaires, avec son tag de statut. */
+export async function publishTraineeReportToForum(params: {
+  trainee: Officer;
+  evaluatorId: number | null;
+  vacationReportId?: number | null;
+  referenceCode: string;
+  recommendation: string;
+  embed: DiscordEmbedPayload;
+}) {
+  const { trainee, evaluatorId, vacationReportId, referenceCode, recommendation, embed } = params;
+  const forumId = getTraineeReportForumId();
+  const forum = await discordBotRequest<{
+    id: string;
+    name: string;
+    type: number;
+    available_tags?: Array<{ id: string; name: string; moderated?: boolean; emoji_id?: string | null; emoji_name?: string | null }>;
+  }>(`/channels/${forumId}`);
+
+  if (forum.type !== 15) {
+    throw new Error(`Le salon Discord ${forumId} n'est pas un forum.`);
+  }
+
+  const tagSpecs = [
+    { name: "EN COURS DE FORM.", emoji_name: "🔴" },
+    { name: "TITULARISER", emoji_name: "🟢" },
+  ];
+  let tags = forum.available_tags || [];
+  const missing = tagSpecs.filter((wanted) => !tags.some((tag) => tag.name === wanted.name));
+  const normalizedTags = tags.map((tag) => {
+    const wanted = tagSpecs.find((spec) => spec.name === tag.name);
+    return wanted ? { ...tag, emoji_name: wanted.emoji_name, emoji_id: null } : tag;
+  });
+  const tagsNeedUpdate = missing.length > 0 || normalizedTags.some((tag, index) =>
+    tag.emoji_name !== tags[index]?.emoji_name || tag.emoji_id !== tags[index]?.emoji_id
+  );
+  if (tags.length + missing.length > 20) {
+    throw new Error("Le forum a déjà atteint sa limite de 20 tags Discord.");
+  }
+  if (tagsNeedUpdate) {
+    const updated = await discordBotRequest<typeof forum>(`/channels/${forumId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ available_tags: [...normalizedTags, ...missing] }),
+    });
+    tags = updated.available_tags || tags;
+  }
+
+  const selectedTagName = recommendation === "favorable" ? "TITULARISER" : "EN COURS DE FORM.";
+  const selectedTag = tags.find((tag) => tag.name === selectedTagName);
+  if (!selectedTag) throw new Error(`Le tag ${selectedTagName} n'a pas pu être configuré sur le forum.`);
+
+  const message = {
+    embeds: [{
+      title: embed.title,
+      description: embed.description,
+      color: selectedTagName === "TITULARISER" ? 0x15803d : 0xb91c1c,
+      fields: embed.fields.map((field) => ({ name: field.name, value: field.value.slice(0, 1024), inline: Boolean(field.inline) })),
+      footer: { text: embed.footerText },
+      timestamp: embed.timestampIso,
+    }],
+    allowed_mentions: { parse: [] },
+  };
+  const thread = await discordBotRequest<{ id: string; name: string }>(`/channels/${forumId}/threads`, {
+    method: "POST",
+    body: JSON.stringify({
+      name: `${formatGradeRioNomP(trainee)} — ${referenceCode}`.slice(0, 100),
+      applied_tags: [selectedTag.id],
+      message,
+    }),
+  });
+
+  await db.insert(webhookDispatches).values({
+    tutorId: evaluatorId ?? trainee.id,
+    traineeId: trainee.id,
+    vacationReportId: vacationReportId ?? null,
+    targetType: "tutor_transmission",
+    channelName: `#${forum.name}`,
+    targetWebhookUrl: null,
+    deliveryMode: "discord_bot_live",
+    httpStatus: 200,
+    embedPayload: { ...embed, channelLabel: `#${forum.name}` },
+  });
+
+  return { threadId: thread.id, threadName: thread.name, forumId, forumName: forum.name, tag: selectedTag.name };
 }
 
 export async function sendTitularisationWrittenResultToDiscord(

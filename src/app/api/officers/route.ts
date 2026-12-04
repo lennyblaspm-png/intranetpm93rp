@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
-  dossierTransmissions,
   officers,
   scheduledTraineeChannelDeletions,
   titularisationRequests,
@@ -10,18 +9,14 @@ import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { getAuthenticatedOfficer } from "@/lib/auth";
 import { toSafeOfficer } from "@/lib/dto";
 import { hashPassword } from "@/lib/password";
-import {
-  buildAssignmentDossierEmbed,
-  dispatchToTutorWebhook,
-  isValidDiscordWebhookUrl,
-} from "@/lib/webhook";
+import { isValidDiscordWebhookUrl } from "@/lib/webhook";
 import {
   isDiscordBotConfigured,
   provisionTraineeProgressChannel,
   provisionTutorTransmissionChannel,
   scheduleTraineeTitularization,
 } from "@/lib/discordBot";
-import { formatGradeRioNomP, parseNomPToNames } from "@/lib/formatOfficer";
+import { parseNomPToNames } from "@/lib/formatOfficer";
 
 export const dynamic = "force-dynamic";
 
@@ -111,10 +106,6 @@ export async function POST(request: Request) {
     // CAS 1 : GARDIEN STAGIAIRE (avec salon de suivi auto + compte optionnel pour son espace perso)
     // ---------------------------------------------------------
     if (roleType === "stagiaire") {
-      const assignedTutorId = body.assignedTutorId
-        ? Number(body.assignedTutorId)
-        : null;
-      const assignmentNote = String(body.assignmentNote || "").trim();
       const rawLogin = String(body.login || "")
         .trim()
         .toLowerCase()
@@ -153,18 +144,6 @@ export async function POST(request: Request) {
         }
       }
 
-      let validTutor = null;
-      if (assignedTutorId) {
-        const [foundTutor] = await db
-          .select()
-          .from(officers)
-          .where(eq(officers.id, assignedTutorId))
-          .limit(1);
-        if (foundTutor && foundTutor.active && foundTutor.hasDiscordTutorRole) {
-          validTutor = foundTutor;
-        }
-      }
-
       const [created] = await db
         .insert(officers)
         .values({
@@ -185,46 +164,16 @@ export async function POST(request: Request) {
           personalChannelName: null,
           personalWebhookUrl: null,
           traineeWebhookUrl: traineeWebhookUrl || null,
-          assignedTutorId: validTutor ? validTutor.id : null,
-          assignmentNote: validTutor ? assignmentNote || null : null,
-          assignedAt: validTutor ? new Date() : null,
-          stageStatus: validTutor ? "en_formation" : "non_assigne",
+          assignedTutorId: null,
+          assignmentNote: null,
+          assignedAt: null,
+          stageStatus: "en_formation",
         })
         .returning();
 
       // Création automatique du salon de suivi de progression par le Bot Discord
-      const botRes = await provisionTraineeProgressChannel(created, validTutor);
+      const botRes = await provisionTraineeProgressChannel(created, null);
       const finalOfficer = botRes.officer;
-
-      if (validTutor) {
-        const traineeDisplay = formatGradeRioNomP(finalOfficer);
-        await db.insert(dossierTransmissions).values({
-          tutorId: validTutor.id,
-          traineeId: finalOfficer.id,
-          transmittedById: currentUser.id,
-          transmissionType: "affectation_stagiaire",
-          title: `Nouveau stagiaire associé — ${traineeDisplay}`,
-          summary:
-            assignmentNote ||
-            "Ajouté par le Pôle Recrutement et associé directement à votre tutorat.",
-          isRead: false,
-        });
-
-        const embed = buildAssignmentDossierEmbed({
-          trainee: finalOfficer,
-          tutor: validTutor,
-          assignedBy: currentUser,
-          reportsCount: 0,
-          averageScore: null,
-          assignmentNote,
-        });
-
-        await dispatchToTutorWebhook({
-          tutor: validTutor,
-          trainee: finalOfficer,
-          embed,
-        });
-      }
 
       return NextResponse.json({
         ok: true,

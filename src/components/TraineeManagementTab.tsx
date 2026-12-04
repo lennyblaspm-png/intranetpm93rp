@@ -40,19 +40,12 @@ export default function TraineeManagementTab({
     [officers]
   );
 
-  const tutors = useMemo(
-    () => officers.filter((o) => o.hasDiscordTutorRole),
-    [officers]
-  );
-
   const [grade, setGrade] = useState("Gardien Stagiaire");
   const [rio, setRio] = useState("");
   const [nomP, setNomP] = useState("");
   const [discordId, setDiscordId] = useState("");
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
-  const [initialTutorId, setInitialTutorId] = useState("");
-  const [initialNote, setInitialNote] = useState("");
   const [creating, setCreating] = useState(false);
 
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -97,8 +90,6 @@ export default function TraineeManagementTab({
           discordId,
           login,
           password,
-          assignedTutorId: initialTutorId ? Number(initialTutorId) : null,
-          assignmentNote: initialNote,
         }),
       });
       const data = await res.json();
@@ -119,8 +110,6 @@ export default function TraineeManagementTab({
       setDiscordId("");
       setLogin("");
       setPassword("");
-      setInitialTutorId("");
-      setInitialNote("");
       await onRefresh();
     } catch {
       setFeedback({
@@ -379,35 +368,6 @@ export default function TraineeManagementTab({
               </div>
             </div>
 
-            <div className="rounded-xl bg-sky-50/70 border border-sky-200 p-4 space-y-3">
-              <p className="text-xs font-bold text-[#0B1F3A]">
-                Associer immédiatement à un Tuteur (Optionnel)
-              </p>
-              <select
-                value={initialTutorId}
-                onChange={(e) => setInitialTutorId(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
-              >
-                <option value="">
-                  Laisser libre (à associer dans le tableau)
-                </option>
-                {tutors.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {formatGradeRioNomP(t)}
-                  </option>
-                ))}
-              </select>
-              {initialTutorId && (
-                <input
-                  type="text"
-                  value={initialNote}
-                  onChange={(e) => setInitialNote(e.target.value)}
-                  placeholder="Consigne de suivi transmise au tuteur..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
-                />
-              )}
-            </div>
-
             <button
               type="submit"
               disabled={creating}
@@ -453,7 +413,6 @@ export default function TraineeManagementTab({
                           stReports.length
                       )
                     : null;
-                const tut = tutors.find((t) => t.id === st.assignedTutorId);
                 const isTit = st.stageStatus === "titularise";
 
                 return (
@@ -475,10 +434,7 @@ export default function TraineeManagementTab({
                           )}
                         </div>
                         <p className="text-xs text-slate-500">
-                          {tut
-                            ? `Tuteur : ${formatGradeRioNomP(tut)}`
-                            : "Aucun tuteur associé"}{" "}
-                          • {stReports.length} rapport(s)
+                          {stReports.length} rapport(s)
                           {avg !== null
                             ? ` • Moyenne ${avg}/${FICHE_MAX_SCORE}`
                             : ""}
@@ -523,7 +479,6 @@ export default function TraineeManagementTab({
                               }
                               className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
                             >
-                              <option value="non_assigne">Non associé</option>
                               <option value="en_formation">En formation</option>
                               <option value="apte_titularisation">
                                 Apte titularisation
