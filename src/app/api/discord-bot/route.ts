@@ -8,6 +8,7 @@ import {
   getDiscordConfigStatus,
   provisionTraineeProgressChannel,
   provisionTutorTransmissionChannel,
+  syncHistoricalReportsToForum,
   testDiscordBotConnection,
 } from "@/lib/discordBot";
 import { toSafeOfficer } from "@/lib/dto";
@@ -99,6 +100,14 @@ export async function POST(request: Request) {
         failedCount: failures.length,
         failures,
       });
+    }
+
+    if (action === "sync_historical_forum_reports") {
+      if (!currentUser.isRecruitmentHead) {
+        return NextResponse.json({ error: "Réservé au Responsable." }, { status: 403 });
+      }
+      const result = await syncHistoricalReportsToForum(4);
+      return NextResponse.json({ ok: result.failedCount === 0, ...result });
     }
 
     if (action === "provision_tutor_channel") {

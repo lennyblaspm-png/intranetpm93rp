@@ -195,24 +195,54 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
     let active = true;
     void (async () => {
       try {
-        const response = await apiFetch("/api/discord-bot", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "sync_trainee_forum_posts" }),
-        });
-        const result = (await response.json()) as {
-          createdCount?: number;
-          failedCount?: number;
+        const sync = async (action: string) => {
+          const response = await apiFetch("/api/discord-bot", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action }),
+          });
+          return {
+            response,
+            result: (await response.json()) as {
+              createdCount?: number;
+              failedCount?: number;
+              pendingCount?: number;
+              total?: number;
+            },
+          };
         };
+
+        const traineeSync = await sync("sync_trainee_forum_posts");
+        let traineeCreated = traineeSync.result.createdCount || 0;
+        let failedCount = traineeSync.result.failedCount || 0;
+        let reportCreated = 0;
+        let remainingReports = 0;
+
+        if (traineeSync.response.ok) {
+          let keepSyncing = true;
+          while (active && keepSyncing) {
+            const reportSync = await sync("sync_historical_forum_reports");
+            reportCreated += reportSync.result.createdCount || 0;
+            failedCount += reportSync.result.failedCount || 0;
+            remainingReports = reportSync.result.pendingCount || 0;
+            keepSyncing = reportSync.response.ok && failedCount === 0 && remainingReports > 0;
+            if (!reportSync.response.ok && failedCount === 0) failedCount = 1;
+          }
+        } else if (failedCount === 0) {
+          failedCount = 1;
+        }
+
         if (!active) return;
-        if (!response.ok || (result.failedCount || 0) > 0) {
+        if (failedCount > 0) {
           setForumSyncNotice(
-            `Synchronisation des posts incomplète : ${result.createdCount || 0} créé(s), ${result.failedCount || 0} en échec.`
+            `Synchronisation incomplète : ${traineeCreated} post(s) stagiaire et ${reportCreated} fiche(s) ancienne(s) publiée(s), ${failedCount} échec(s).`
           );
-        } else if ((result.createdCount || 0) > 0) {
+        } else if (traineeCreated > 0 || reportCreated > 0) {
           setForumSyncNotice(
-            `${result.createdCount} post(s) de suivi créé(s) dans le forum des stagiaires.`
+            `${traineeCreated} post(s) de stagiaire et ${reportCreated} ancienne(s) fiche(s) publié(s) dans le forum.`
           );
+        } else if (remainingReports > 0) {
+          setForumSyncNotice("La synchronisation des anciennes fiches reste à terminer.");
         }
       } catch {
         if (active) setForumSyncNotice("Impossible de synchroniser les posts du forum des stagiaires.");

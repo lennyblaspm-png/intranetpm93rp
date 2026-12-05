@@ -3,14 +3,15 @@ import {
   botChannelEvents,
   officers,
   scheduledTraineeChannelDeletions,
+  vacationReports,
   type TitularisationRequest,
   webhookDispatches,
   type DiscordEmbedPayload,
   type Officer,
 } from "@/db/schema";
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, asc, desc, eq, lte } from "drizzle-orm";
 import { formatGradeRioNomP } from "./formatOfficer";
-import { isValidDiscordWebhookUrl } from "./webhook";
+import { buildVacationReportEmbed, isValidDiscordWebhookUrl } from "./webhook";
 import { getDiscordCategories, getTraineeReportForumId } from "./discordConfig";
 import { TITULARISATION_QUESTIONS } from "./titularisation";
 import { provisionTraineeProgressChannel } from "./discordChannels";
@@ -348,6 +349,100 @@ export async function ensureTraineeForumPost(trainee: Officer): Promise<{
     details: `Post de suivi automatique créé avec le tag ${tagName}.`,
   });
   return { created: true, threadId: thread.id };
+}
+
+export async function syncHistoricalReportsToForum(batchSize = 8): Promise<{
+  total: number;
+  createdCount: number;
+  alreadyPublishedCount: number;
+  pendingCount: number;
+  failedCount: number;
+  failures: Array<{ reportId: number; error: string }>;
+}> {
+  const forumId = getTraineeReportForumId();
+  const forum = await discordBotRequest<{ id: string; name: string; type: number }>(
+    `/channels/${forumId}`
+  );
+  const [reports, dispatches, allOfficers] = await Promise.all([
+    db.select().from(vacationReports).orderBy(asc(vacationReports.createdAt), asc(vacationReports.id)),
+    db
+      .select({ vacationReportId: webhookDispatches.vacationReportId })
+      .from(webhookDispatches)
+      .where(and(
+        eq(webhookDispatches.targetType, "tutor_transmission"),
+        eq(webhookDispatches.deliveryMode, "discord_bot_live"),
+        eq(webhookDispatches.channelName, `#${forum.name}`)
+      )),
+    db.select().from(officers),
+  ]);
+  if (forum.type !== 15) {
+    throw new Error(`Le salon Discord ${forumId} n'est pas un forum.`);
+  }
+
+  const publishedIds = new Set(
+    dispatches.flatMap((dispatch) =>
+      dispatch.vacationReportId === null ? [] : [dispatch.vacationReportId]
+    )
+  );
+  const officerById = new Map(allOfficers.map((officer) => [officer.id, officer]));
+  const pending = reports.filter((report) => !publishedIds.has(report.id));
+  const alreadyPublishedCount = reports.length - pending.length;
+  const batch = pending.slice(0, Math.max(1, Math.min(batchSize, 20)));
+  const failures: Array<{ reportId: number; error: string }> = [];
+  let createdCount = 0;
+
+  for (const report of batch) {
+    const trainee = officerById.get(report.traineeId);
+    if (!trainee) {
+      failures.push({ reportId: report.id, error: "Le stagiaire de cette fiche est introuvable." });
+      continue;
+    }
+    const evaluator = report.evaluatorId ? officerById.get(report.evaluatorId) : null;
+    const evaluatorLabel =
+      report.evaluatorLabel?.trim() ||
+      (evaluator ? formatGradeRioNomP(evaluator) : "Effectif Police Municipale");
+    const embed = buildVacationReportEmbed({
+      referenceCode: report.referenceCode,
+      evaluatorLabel,
+      trainee,
+      tutor: null,
+      patrolCallsign: report.patrolCallsign,
+      sector: report.sector,
+      shiftDate: report.shiftDate,
+      shiftHours: report.shiftHours,
+      overallScore: report.overallScore,
+      recommendation: report.recommendation,
+      generalObservation: report.generalObservation,
+      answers: report.answersJson,
+      formData: report.formDataJson,
+    });
+
+    try {
+      await publishTraineeReportToForum({
+        trainee,
+        evaluatorId: report.evaluatorId,
+        vacationReportId: report.id,
+        referenceCode: report.referenceCode,
+        recommendation: report.recommendation,
+        embed,
+      });
+      createdCount += 1;
+    } catch (error) {
+      failures.push({
+        reportId: report.id,
+        error: error instanceof Error ? error.message : "Erreur Discord inconnue.",
+      });
+    }
+  }
+
+  return {
+    total: reports.length,
+    createdCount,
+    alreadyPublishedCount,
+    pendingCount: pending.length - createdCount,
+    failedCount: failures.length,
+    failures,
+  };
 }
 
 export async function sendTitularisationWrittenResultToDiscord(
