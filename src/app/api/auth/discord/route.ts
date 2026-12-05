@@ -18,6 +18,22 @@ export async function GET(request: Request) {
   const redirectUri =
     process.env.DISCORD_REDIRECT_URI?.trim() ||
     `${origin}/api/auth/discord/callback`;
+  const redirectOrigin = new URL(redirectUri).origin;
+  const requestHost = request.headers
+    .get("host")
+    ?.split(",")[0]
+    ?.trim()
+    .toLowerCase();
+  const callbackHost = new URL(redirectOrigin).host.toLowerCase();
+
+  // The OAuth state cookie is host-only. Start OAuth on the callback host so
+  // Discord's cross-site redirect returns it to the same host that set it.
+  if (requestHost && requestHost !== callbackHost) {
+    return NextResponse.redirect(
+      new URL("/api/auth/discord", redirectOrigin),
+      307
+    );
+  }
 
   const params = new URLSearchParams({
     client_id: clientId,
