@@ -8,7 +8,7 @@ import {
   type DiscordEmbedPayload,
   type Officer,
 } from "@/db/schema";
-import { and, eq, lte } from "drizzle-orm";
+import { and, desc, eq, lte } from "drizzle-orm";
 import { formatGradeRioNomP } from "./formatOfficer";
 import { isValidDiscordWebhookUrl } from "./webhook";
 import { getDiscordCategories, getTraineeReportForumId } from "./discordConfig";
@@ -277,6 +277,77 @@ export async function publishTraineeReportToForum(params: {
   });
 
   return { threadId: thread.id, threadName: thread.name, forumId, forumName: forum.name, tag: selectedTag.name };
+}
+
+export async function ensureTraineeForumPost(trainee: Officer): Promise<{
+  created: boolean;
+  threadId: string;
+}> {
+  const eventType = "create_trainee_forum_post";
+  const [existing] = await db
+    .select({ channelId: botChannelEvents.channelId })
+    .from(botChannelEvents)
+    .where(and(
+      eq(botChannelEvents.eventType, eventType),
+      eq(botChannelEvents.officerId, trainee.id),
+      eq(botChannelEvents.deliveryMode, "discord_bot_live")
+    ))
+    .orderBy(desc(botChannelEvents.id))
+    .limit(1);
+  if (existing?.channelId) {
+    return { created: false, threadId: existing.channelId };
+  }
+
+  const forumId = getTraineeReportForumId();
+  const forum = await discordBotRequest<{
+    id: string;
+    name: string;
+    type: number;
+    available_tags?: Array<{ id: string; name: string }>;
+  }>(`/channels/${forumId}`);
+  if (forum.type !== 15) {
+    throw new Error(`Le salon Discord ${forumId} n'est pas un forum.`);
+  }
+
+  const tagName =
+    trainee.stageStatus === "apte_titularisation" ||
+    trainee.stageStatus === "titularise"
+      ? "TITULARISER"
+      : "EN COURS DE FORM.";
+  const tag = forum.available_tags?.find((item) => item.name === tagName);
+  if (!tag) {
+    throw new Error(`Le tag ${tagName} n'est pas configuré sur le forum.`);
+  }
+
+  const traineeLabel = formatGradeRioNomP(trainee);
+  const thread = await discordBotRequest<{ id: string; name: string }>(
+    `/channels/${forumId}/threads`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        name: `Suivi stagiaire — ${traineeLabel}`.slice(0, 100),
+        applied_tags: [tag.id],
+        message: {
+          content: [
+            "📋 **Suivi du Gardien Stagiaire**",
+            `Stagiaire : ${traineeLabel}`,
+            "Les fiches de vacation seront publiées dans des posts dédiés du forum.",
+          ].join("\n"),
+          allowed_mentions: { parse: [] },
+        },
+      }),
+    }
+  );
+
+  await db.insert(botChannelEvents).values({
+    eventType,
+    officerId: trainee.id,
+    channelId: thread.id,
+    channelName: `#${forum.name}`,
+    deliveryMode: "discord_bot_live",
+    details: `Post de suivi automatique créé avec le tag ${tagName}.`,
+  });
+  return { created: true, threadId: thread.id };
 }
 
 export async function sendTitularisationWrittenResultToDiscord(

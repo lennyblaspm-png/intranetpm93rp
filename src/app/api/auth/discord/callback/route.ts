@@ -11,6 +11,7 @@ import {
 import { ensureSeeded } from "@/lib/seed";
 import {
   fetchGuildMemberViaBot,
+  ensureTraineeForumPost,
   getResponsableRoleId,
   provisionTraineeProgressChannel,
   provisionTutorTransmissionChannel,
@@ -239,6 +240,9 @@ export async function GET(request: NextRequest) {
         ? await db.select().from(officers).where(eq(officers.id, officer.assignedTutorId)).limit(1)
         : [];
       await provisionTraineeProgressChannel(officer, assignedTutor || null).catch(() => {});
+    }
+    if (officer.roleType === "stagiaire" || officer.hasDiscordTraineeRole) {
+      await ensureTraineeForumPost(officer).catch(() => null);
     }
 
     const https = isHttpsRequest(request);

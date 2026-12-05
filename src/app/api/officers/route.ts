@@ -11,6 +11,7 @@ import { toSafeOfficer } from "@/lib/dto";
 import { hashPassword } from "@/lib/password";
 import { isValidDiscordWebhookUrl } from "@/lib/webhook";
 import {
+  ensureTraineeForumPost,
   isDiscordBotConfigured,
   provisionTraineeProgressChannel,
   provisionTutorTransmissionChannel,
@@ -174,6 +175,7 @@ export async function POST(request: Request) {
       // Création automatique du salon de suivi de progression par le Bot Discord
       const botRes = await provisionTraineeProgressChannel(created, null);
       const finalOfficer = botRes.officer;
+      await ensureTraineeForumPost(finalOfficer).catch(() => null);
 
       return NextResponse.json({
         ok: true,

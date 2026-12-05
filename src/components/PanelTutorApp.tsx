@@ -139,6 +139,7 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
     useState<DiscordConfigStatusDTO | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("gestion_stagiaires");
   const [selectedTraineeId, setSelectedTraineeId] = useState<number | null>(null);
+  const [forumSyncNotice, setForumSyncNotice] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const loadBootstrapData = useCallback(async (): Promise<void> => {
@@ -188,6 +189,39 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
   useEffect(() => {
     void checkSession();
   }, [checkSession]);
+
+  useEffect(() => {
+    if (!panelData?.currentUser.isRecruitmentHead) return;
+    let active = true;
+    void (async () => {
+      try {
+        const response = await apiFetch("/api/discord-bot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "sync_trainee_forum_posts" }),
+        });
+        const result = (await response.json()) as {
+          createdCount?: number;
+          failedCount?: number;
+        };
+        if (!active) return;
+        if (!response.ok || (result.failedCount || 0) > 0) {
+          setForumSyncNotice(
+            `Synchronisation des posts incomplète : ${result.createdCount || 0} créé(s), ${result.failedCount || 0} en échec.`
+          );
+        } else if ((result.createdCount || 0) > 0) {
+          setForumSyncNotice(
+            `${result.createdCount} post(s) de suivi créé(s) dans le forum des stagiaires.`
+          );
+        }
+      } catch {
+        if (active) setForumSyncNotice("Impossible de synchroniser les posts du forum des stagiaires.");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [panelData?.currentUser.id, panelData?.currentUser.isRecruitmentHead]);
 
   function handleAuthenticated(bootstrap: BootstrapPayload) {
     setPanelData(bootstrap);
@@ -495,6 +529,11 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
       </header>
 
       <main className="max-w-7xl w-full mx-auto px-5 sm:px-8 pt-7 pb-14 flex-1">
+        {forumSyncNotice && (
+          <p role="status" className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+            {forumSyncNotice}
+          </p>
+        )}
         {/* Cartes de synthèse adaptées au profil */}
         {!isTrainee || isHead ? (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-7">

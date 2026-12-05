@@ -4,6 +4,7 @@ import { botChannelEvents, officers } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
 import { getAuthenticatedOfficer } from "@/lib/auth";
 import {
+  ensureTraineeForumPost,
   getDiscordConfigStatus,
   provisionTraineeProgressChannel,
   provisionTutorTransmissionChannel,
@@ -61,6 +62,43 @@ export async function POST(request: Request) {
       }
       const test = await testDiscordBotConnection();
       return NextResponse.json({ ok: test.ok, test });
+    }
+
+    if (action === "sync_trainee_forum_posts") {
+      if (!currentUser.isRecruitmentHead) {
+        return NextResponse.json({ error: "Réservé au Responsable." }, { status: 403 });
+      }
+      const activeOfficers = await db
+        .select()
+        .from(officers)
+        .where(eq(officers.active, true));
+      const trainees = activeOfficers.filter(
+        (officer) =>
+          officer.roleType === "stagiaire" || officer.hasDiscordTraineeRole
+      );
+      let createdCount = 0;
+      let existingCount = 0;
+      const failures: Array<{ traineeId: number; error: string }> = [];
+      for (const trainee of trainees) {
+        try {
+          const result = await ensureTraineeForumPost(trainee);
+          if (result.created) createdCount += 1;
+          else existingCount += 1;
+        } catch (error) {
+          failures.push({
+            traineeId: trainee.id,
+            error: error instanceof Error ? error.message : "Erreur Discord inconnue.",
+          });
+        }
+      }
+      return NextResponse.json({
+        ok: failures.length === 0,
+        total: trainees.length,
+        createdCount,
+        existingCount,
+        failedCount: failures.length,
+        failures,
+      });
     }
 
     if (action === "provision_tutor_channel") {

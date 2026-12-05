@@ -213,7 +213,7 @@ export const webhookDispatches = pgTable("webhook_dispatches", {
 
 export const botChannelEvents = pgTable("bot_channel_events", {
   id: serial("id").primaryKey(),
-  eventType: text("event_type").notNull(), // create_tutor_channel | create_trainee_channel | delete_trainee_channel_titularisation | send_progression_review | sync_permissions
+  eventType: text("event_type").notNull(), // create_tutor_channel | create_trainee_channel | create_trainee_forum_post | delete_trainee_channel_titularisation | send_progression_review | sync_permissions
   officerId: integer("officer_id"),
   channelId: text("channel_id"),
   channelName: text("channel_name").notNull(),
