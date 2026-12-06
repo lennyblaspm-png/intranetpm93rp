@@ -13,7 +13,6 @@ import {
   fetchGuildMemberViaBot,
   ensureTraineeForumPost,
   getResponsableRoleId,
-  provisionTraineeProgressChannel,
   provisionTutorTransmissionChannel,
 } from "@/lib/discordBot";
 import { parseDiscordOfficerNickname } from "@/lib/formatOfficer";
@@ -234,12 +233,6 @@ export async function GET(request: NextRequest) {
 
     if (officer.hasDiscordTutorRole) {
       await provisionTutorTransmissionChannel(officer).catch(() => {});
-    }
-    if (officer.roleType === "stagiaire" && officer.stageStatus !== "titularise") {
-      const [assignedTutor] = officer.assignedTutorId
-        ? await db.select().from(officers).where(eq(officers.id, officer.assignedTutorId)).limit(1)
-        : [];
-      await provisionTraineeProgressChannel(officer, assignedTutor || null).catch(() => {});
     }
     if (officer.roleType === "stagiaire" || officer.hasDiscordTraineeRole) {
       await ensureTraineeForumPost(officer).catch(() => null);

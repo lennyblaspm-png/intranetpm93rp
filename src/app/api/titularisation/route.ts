@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
-import { officers, titularisationRequests } from "@/db/schema";
+import { botChannelEvents, officers, titularisationRequests } from "@/db/schema";
 import { getAuthenticatedOfficer } from "@/lib/auth";
 import {
   sendTitularisationOralResultToDiscord,
   sendTitularisationRequestToDiscord,
   sendTitularisationWrittenResultToDiscord,
+  ensureTraineeForumPost,
 } from "@/lib/discordBot";
 import {
   TITULARISATION_ORAL_QUESTIONS,
@@ -35,17 +36,27 @@ async function sendAndStoreTitularisationResult(
   resultType: "written" | "oral"
 ) {
   const [trainee] = await db
-    .select({ traineeChannelId: officers.traineeChannelId })
+    .select()
     .from(officers)
     .where(eq(officers.id, request.traineeId))
     .limit(1);
-  if (!trainee?.traineeChannelId || !/^\d{16,22}$/.test(trainee.traineeChannelId)) {
-    throw new Error("Le salon Discord de suivi du stagiaire n’est pas configuré.");
-  }
+  if (!trainee) throw new Error("Stagiaire introuvable.");
+  const [post] = await db.select({ channelId: botChannelEvents.channelId })
+    .from(botChannelEvents)
+    .where(and(
+      eq(botChannelEvents.officerId, request.traineeId),
+      eq(botChannelEvents.eventType, "create_trainee_forum_post"),
+      eq(botChannelEvents.deliveryMode, "discord_bot_live")
+    ))
+    .orderBy(desc(botChannelEvents.id))
+    .limit(1);
+  const forumPost = post?.channelId
+    ? { threadId: post.channelId }
+    : await ensureTraineeForumPost(trainee);
 
   const messageId = resultType === "written"
-    ? await sendTitularisationWrittenResultToDiscord(request, trainee.traineeChannelId)
-    : await sendTitularisationOralResultToDiscord(request, trainee.traineeChannelId);
+    ? await sendTitularisationWrittenResultToDiscord(request, forumPost.threadId)
+    : await sendTitularisationOralResultToDiscord(request, forumPost.threadId);
 
   const [saved] = resultType === "written"
     ? await db

@@ -5,8 +5,8 @@ import { desc, eq } from "drizzle-orm";
 import { getAuthenticatedOfficer } from "@/lib/auth";
 import {
   ensureTraineeForumPost,
+  cleanupTraineeTextChannels,
   getDiscordConfigStatus,
-  provisionTraineeProgressChannel,
   provisionTutorTransmissionChannel,
   syncHistoricalReportsToForum,
   testDiscordBotConnection,
@@ -102,6 +102,14 @@ export async function POST(request: Request) {
       });
     }
 
+    if (action === "cleanup_trainee_text_channels") {
+      if (!currentUser.isRecruitmentHead) {
+        return NextResponse.json({ error: "Réservé au Responsable." }, { status: 403 });
+      }
+      const result = await cleanupTraineeTextChannels();
+      return NextResponse.json({ ok: result.failedCount === 0, ...result });
+    }
+
     if (action === "sync_historical_forum_reports") {
       if (!currentUser.isRecruitmentHead) {
         return NextResponse.json({ error: "Réservé au Responsable." }, { status: 403 });
@@ -139,59 +147,6 @@ export async function POST(request: Request) {
         channelName: res.channelName,
         message: res.message,
       });
-    }
-
-    if (action === "provision_trainee_channel") {
-      if (!currentUser.isRecruitmentHead && !currentUser.hasDiscordTutorRole) {
-        return NextResponse.json(
-          { error: "Habilitation Tuteur ou Responsable requise." },
-          { status: 403 }
-        );
-      }
-      const traineeId = Number(body.traineeId);
-      const [trainee] = await db
-        .select()
-        .from(officers)
-        .where(eq(officers.id, traineeId))
-        .limit(1);
-
-      if (!trainee || trainee.roleType !== "stagiaire") {
-        return NextResponse.json(
-          { error: "Gardien Stagiaire introuvable." },
-          { status: 404 }
-        );
-      }
-      if (!currentUser.isRecruitmentHead && trainee.assignedTutorId !== currentUser.id) {
-        return NextResponse.json({ error: "Ce stagiaire n'est pas rattaché à votre tutorat." }, { status: 403 });
-      }
-      if (trainee.stageStatus === "titularise") {
-        return NextResponse.json(
-          {
-            error:
-              "Ce stagiaire est déjà titularisé : son salon de suivi a été clôturé.",
-          },
-          { status: 400 }
-        );
-      }
-
-      let tutor = null;
-      if (trainee.assignedTutorId) {
-        const [t] = await db
-          .select()
-          .from(officers)
-          .where(eq(officers.id, trainee.assignedTutorId))
-          .limit(1);
-        tutor = t || null;
-      }
-
-      const res = await provisionTraineeProgressChannel(trainee, tutor);
-      return NextResponse.json({
-        ok: res.mode === "discord_bot_live",
-        officer: toSafeOfficer({ ...res.officer, personalWebhookUrl: null, traineeWebhookUrl: null }),
-        mode: res.mode,
-        channelName: res.channelName,
-        message: res.message,
-      }, { status: res.mode === "discord_bot_live" ? 200 : res.mode === "simule_local" ? 409 : 502 });
     }
 
     return NextResponse.json({ error: "Action Bot inconnue." }, { status: 400 });

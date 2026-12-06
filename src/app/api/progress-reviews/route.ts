@@ -11,7 +11,6 @@ import {
   buildProgressReviewEmbed,
   dispatchToTraineeProgressChannel,
   isDiscordBotConfigured,
-  provisionTraineeProgressChannel,
 } from "@/lib/discordBot";
 import { FICHE_MAX_SCORE } from "@/lib/ficheSuiviConstants";
 
@@ -85,15 +84,6 @@ export async function POST(request: Request) {
         },
         { status: 403 }
       );
-    }
-
-    // Le salon privé doit appartenir au stagiaire et à son tuteur réellement associé.
-    if (trainee.stageStatus !== "titularise" && !trainee.traineeChannelId && isDiscordBotConfigured()) {
-      const [assignedTutor] = trainee.assignedTutorId
-        ? await db.select().from(officers).where(eq(officers.id, trainee.assignedTutorId)).limit(1)
-        : [];
-      const prov = await provisionTraineeProgressChannel(trainee, assignedTutor || null);
-      trainee = prov.officer;
     }
 
     let reportRef: string | null = null;

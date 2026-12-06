@@ -208,13 +208,19 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
               failedCount?: number;
               pendingCount?: number;
               total?: number;
+              deletedCount?: number;
             },
           };
         };
 
+        const cleanup = await sync("cleanup_trainee_text_channels");
+        const deletedChannels = cleanup.result.deletedCount || 0;
+        if (!cleanup.response.ok && cleanup.result.failedCount === undefined) {
+          cleanup.result.failedCount = 1;
+        }
         const traineeSync = await sync("sync_trainee_forum_posts");
         let traineeCreated = traineeSync.result.createdCount || 0;
-        let failedCount = traineeSync.result.failedCount || 0;
+        let failedCount = (traineeSync.result.failedCount || 0) + (cleanup.result.failedCount || 0);
         let reportCreated = 0;
         let remainingReports = 0;
 
@@ -235,14 +241,16 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
         if (!active) return;
         if (failedCount > 0) {
           setForumSyncNotice(
-            `Synchronisation incomplète : ${traineeCreated} post(s) stagiaire et ${reportCreated} fiche(s) ancienne(s) publiée(s), ${failedCount} échec(s).`
+            `Migration incomplète : ${deletedChannels} ancien(s) salon(s) supprimé(s), ${traineeCreated} post(s) stagiaire et ${reportCreated} fiche(s) ancienne(s) publiée(s), ${failedCount} échec(s).`
           );
         } else if (traineeCreated > 0 || reportCreated > 0) {
           setForumSyncNotice(
-            `${traineeCreated} post(s) de stagiaire et ${reportCreated} ancienne(s) fiche(s) publié(s) dans le forum.`
+            `${deletedChannels} ancien(s) salon(s) supprimé(s) ; ${traineeCreated} post(s) stagiaire et ${reportCreated} ancienne(s) fiche(s) publié(s) dans le forum.`
           );
         } else if (remainingReports > 0) {
           setForumSyncNotice("La synchronisation des anciennes fiches reste à terminer.");
+        } else if (!cleanup.response.ok) {
+          setForumSyncNotice("Le nettoyage des anciens salons de suivi a échoué.");
         }
       } catch {
         if (active) setForumSyncNotice("Impossible de synchroniser les posts du forum des stagiaires.");
@@ -648,10 +656,9 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
                   ? "Titularisé"
                   : "Actif"}
               </span>
-              <span className="metric-label">Salon Discord de suivi</span>
+              <span className="metric-label">Forum Discord de suivi</span>
               <span className="metric-foot text-indigo-700">
-                <ShieldCheck size={12} />{" "}
-                {currentUser.traineeChannelName || "#suivi-stagiaire"}
+                <ShieldCheck size={12} /> Forum commun des stagiaires
               </span>
             </div>
           </div>

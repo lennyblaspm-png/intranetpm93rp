@@ -166,29 +166,6 @@ export default function TraineeManagementTab({
     }
   }
 
-  async function handleCreateBotChannel(st: OfficerDTO) {
-    setBusyId(st.id);
-    setFeedback(null);
-    try {
-      const res = await apiFetch("/api/discord-bot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "provision_trainee_channel",
-          traineeId: st.id,
-        }),
-      });
-      const data = await res.json();
-      setFeedback({
-        type: data.ok ? "ok" : "err",
-        text: data.message || data.error || "Salon synchronisé.",
-      });
-      await onRefresh();
-    } finally {
-      setBusyId(null);
-    }
-  }
-
   async function handleSaveDiscordId(st: OfficerDTO) {
     const id = discordIdDrafts[st.id] ?? st.discordId ?? "";
     setBusyId(st.id);
@@ -453,12 +430,7 @@ export default function TraineeManagementTab({
                             }`}
                           >
                             <Hash className="w-3 h-3" />
-                            {st.traineeChannelStatus === "suppression_en_attente"
-                              ? `${st.traineeChannelName || "Salon"} (Suppression prévue${st.traineeChannelDeleteAt ? ` le ${new Date(st.traineeChannelDeleteAt).toLocaleString("fr-FR")}` : " sous 24 h"})`
-                              : st.traineeChannelStatus ===
-                            "supprime_titularisation"
-                              ? `${st.traineeChannelName || "Salon"} (Supprimé auto)`
-                              : st.traineeChannelName || "Salon suivi non créé"}
+                            Suivi dans le forum commun
                           </span>
                           {st.login && (
                             <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-100 text-slate-600">
@@ -485,17 +457,6 @@ export default function TraineeManagementTab({
                               </option>
                               <option value="prolongation">Prolongation</option>
                             </select>
-
-                            <button
-                              type="button"
-                              disabled={busyId === st.id}
-                              onClick={() => handleCreateBotChannel(st)}
-                              title="Créer / synchroniser son salon suivi via le Bot"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 text-xs font-semibold cursor-pointer"
-                            >
-                              <Bot className="w-3.5 h-3.5" />
-                              <span>Salon</span>
-                            </button>
 
                             <button
                               type="button"

@@ -9,13 +9,12 @@ import {
   type DiscordEmbedPayload,
   type Officer,
 } from "@/db/schema";
-import { and, asc, desc, eq, lte } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte } from "drizzle-orm";
 import { formatGradeRioNomP } from "./formatOfficer";
-import { buildVacationReportEmbed, isValidDiscordWebhookUrl } from "./webhook";
+import { buildVacationReportEmbed } from "./webhook";
 import { getDiscordCategories, getTraineeReportForumId } from "./discordConfig";
 import { TITULARISATION_QUESTIONS } from "./titularisation";
-import { provisionTraineeProgressChannel } from "./discordChannels";
-export { provisionTutorTransmissionChannel, provisionTraineeProgressChannel } from "./discordChannels";
+export { provisionTutorTransmissionChannel } from "./discordChannels";
 
 const VIEW_CHANNEL = 1024; // 1 << 10
 const SEND_MESSAGES = 2048; // 1 << 11
@@ -351,6 +350,57 @@ export async function ensureTraineeForumPost(trainee: Officer): Promise<{
   return { created: true, threadId: thread.id };
 }
 
+/** Supprime les anciens salons texte de suivi dans la catégorie dédiée, jamais le forum. */
+export async function cleanupTraineeTextChannels(): Promise<{ deletedCount: number; failedCount: number }> {
+  if (!isDiscordBotConfigured()) throw new Error("Le bot Discord n'est pas configuré.");
+  const guildId = process.env.DISCORD_GUILD_ID!.trim();
+  const forumId = getTraineeReportForumId();
+  const categoryId = getDiscordCategories().trainee;
+  const channels = await discordBotRequest<Array<{
+    id: string; name: string; type: number; parent_id?: string | null; topic?: string | null;
+  }>>(`/guilds/${guildId}/channels`);
+  const targets = channels.filter((channel) =>
+    channel.id !== forumId && channel.type === 0 && channel.parent_id === categoryId &&
+    (channel.name.toLowerCase().startsWith("suivi-") || channel.topic?.includes("pm-panel:trainee:"))
+  );
+  let deletedCount = 0;
+  let failedCount = 0;
+  const deletedIds: string[] = [];
+  for (const channel of targets) {
+    try {
+      await discordBotRequest(`/channels/${channel.id}`, {
+        method: "DELETE",
+        auditReason: "Migration du suivi des stagiaires vers le forum commun",
+      });
+      deletedCount += 1;
+      deletedIds.push(channel.id);
+      await db.insert(botChannelEvents).values({
+        eventType: "delete_trainee_channel_forum_migration",
+        officerId: null,
+        channelId: channel.id,
+        channelName: `#${channel.name}`,
+        deliveryMode: "discord_bot_live",
+        details: "Salon texte de suivi supprimé lors du passage au forum commun.",
+      });
+    } catch (error) {
+      failedCount += 1;
+      console.error(`Suppression du salon ${channel.id} en échec.`, error);
+    }
+  }
+  if (deletedIds.length) {
+    await db.update(officers).set({
+      traineeChannelId: null,
+      traineeChannelName: null,
+      traineeWebhookUrl: null,
+      traineeChannelStatus: "non_cree",
+      traineeChannelDeleteAt: null,
+    }).where(inArray(officers.traineeChannelId, deletedIds));
+    await db.delete(scheduledTraineeChannelDeletions)
+      .where(inArray(scheduledTraineeChannelDeletions.channelId, deletedIds));
+  }
+  return { deletedCount, failedCount };
+}
+
 export async function syncHistoricalReportsToForum(batchSize = 8): Promise<{
   total: number;
   createdCount: number;
@@ -681,12 +731,9 @@ export async function syncTraineeChannelTutorPermission(
   trainee: Officer,
   newTutor: Officer | null
 ): Promise<{ ok: boolean; message: string }> {
-  if (!trainee.traineeChannelId) {
-    return { ok: false, message: "Salon de suivi non encore créé sur Discord." };
-  }
-  // La synchronisation remplace les permissions du salon et retire les anciens tuteurs.
-  const result = await provisionTraineeProgressChannel(trainee, newTutor);
-  return { ok: result.mode === "discord_bot_live", message: result.message };
+  void trainee;
+  void newTutor;
+  return { ok: true, message: "Le suivi du stagiaire est publié dans le forum commun." };
 }
 
 export async function scheduleTraineeTitularization(
@@ -697,43 +744,24 @@ export async function scheduleTraineeTitularization(
   deleteScheduledFor: Date | null;
   message: string;
 }> {
-  const prevChannelId = trainee.traineeChannelId;
-  const prevChannelName =
-    trainee.traineeChannelName ||
-    `#suivi-${slugifyChannel(trainee.nomP || trainee.lastName)}`;
   const now = new Date();
-  const deleteScheduledFor = prevChannelId
-    ? new Date(now.getTime() + 24 * 60 * 60 * 1000)
-    : null;
-  const detailMsg = deleteScheduledFor
-    ? `Titularisation enregistrée. Le salon Discord ${prevChannelName} sera supprimé après le ${deleteScheduledFor.toLocaleString("fr-FR")}.`
-    : "Titularisation enregistrée. Aucun salon Discord n'était associé à ce stagiaire.";
-
-  const [updated] = await db.transaction(async (tx) => {
-    if (prevChannelId && deleteScheduledFor) {
-      await tx.insert(scheduledTraineeChannelDeletions).values({
-        officerId: trainee.id,
-        channelId: prevChannelId,
-        channelName: prevChannelName,
-        scheduledFor: deleteScheduledFor,
-      });
-    }
-
-    return tx
-      .update(officers)
-      .set({
-        stageStatus: "titularise",
-        titularizedAt: trainee.titularizedAt || now,
-        traineeChannelStatus: deleteScheduledFor
-          ? "suppression_en_attente"
-          : "supprime_titularisation",
-        traineeChannelDeleteAt: deleteScheduledFor,
-        traineeChannelId: deleteScheduledFor ? prevChannelId : null,
-        traineeWebhookUrl: null,
-      })
-      .where(eq(officers.id, trainee.id))
-      .returning();
-  });
+  const prevChannelId = trainee.traineeChannelId;
+  const prevChannelName = trainee.traineeChannelName || "ancien salon de suivi";
+  const deleteScheduledFor = null;
+  const detailMsg = "Titularisation enregistrée. Le suivi du stagiaire reste dans le forum commun.";
+  const [updated] = await db.update(officers).set({
+    stageStatus: "titularise",
+    titularizedAt: trainee.titularizedAt || now,
+    traineeChannelStatus: "non_cree",
+    traineeChannelDeleteAt: null,
+    traineeChannelId: null,
+    traineeChannelName: null,
+    traineeWebhookUrl: null,
+  }).where(eq(officers.id, trainee.id)).returning();
+  if (prevChannelId) {
+    await db.delete(scheduledTraineeChannelDeletions)
+      .where(eq(scheduledTraineeChannelDeletions.channelId, prevChannelId));
+  }
 
   await logBotEvent({
     eventType: "delete_trainee_channel_titularisation",
@@ -880,8 +908,7 @@ export function startTraineeChannelDeletionWorker(): void {
 }
 
 /**
- * Envoie un Embed (mini compte-rendu de progression du tuteur) dans le salon personnel
- * de suivi du Gardien Stagiaire (via Webhook du salon, ou via API Bot, ou archivé en local).
+ * Envoie un compte-rendu de progression dans le post forum du Gardien Stagiaire.
  */
 export async function dispatchToTraineeProgressChannel(params: {
   trainee: Officer;
@@ -890,10 +917,10 @@ export async function dispatchToTraineeProgressChannel(params: {
   embed: DiscordEmbedPayload;
 }) {
   const { trainee, tutor, vacationReportId, embed } = params;
-  const channelName =
-    trainee.traineeChannelName ||
-    `#suivi-${slugifyChannel(trainee.nomP || trainee.lastName)}`;
-  const webhookUrl = trainee.traineeWebhookUrl?.trim() || null;
+  const forum = await discordBotRequest<{ name: string }>(`/channels/${getTraineeReportForumId()}`);
+  const forumPost = await ensureTraineeForumPost(trainee);
+  const channelName = `#${forum.name}`;
+  const webhookUrl = null;
 
   let deliveryMode:
     | "discord_live"
@@ -902,44 +929,16 @@ export async function dispatchToTraineeProgressChannel(params: {
     | "erreur_webhook" = "espace_personnel_simule";
   let httpStatus: number | null = 200;
 
-  if (
-    trainee.traineeChannelStatus !== "supprime_titularisation" &&
-    webhookUrl &&
-    isValidDiscordWebhookUrl(webhookUrl)
-  ) {
-    try {
-      const res = await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: embed.username,
-          allowed_mentions: { parse: [] },
-          embeds: [formatDiscordEmbed(embed)],
-        }),
-        signal: AbortSignal.timeout(6500),
-      });
-      httpStatus = res.status;
-      deliveryMode = res.ok ? "discord_live" : "erreur_webhook";
-    } catch {
-      httpStatus = 502;
-      deliveryMode = "erreur_webhook";
-    }
-  } else if (
-    trainee.traineeChannelStatus !== "supprime_titularisation" &&
-    isDiscordBotConfigured() &&
-    trainee.traineeChannelId
-  ) {
-    try {
-      await discordBotRequest(`/channels/${trainee.traineeChannelId}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ embeds: [formatDiscordEmbed(embed)] }),
-      });
-      httpStatus = 200;
-      deliveryMode = "discord_bot_live";
-    } catch {
-      httpStatus = 502;
-      deliveryMode = "erreur_webhook";
-    }
+  try {
+    await discordBotRequest(`/channels/${forumPost.threadId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ embeds: [formatDiscordEmbed(embed)], allowed_mentions: { parse: [] } }),
+    });
+    httpStatus = 200;
+    deliveryMode = "discord_bot_live";
+  } catch {
+    httpStatus = 502;
+    deliveryMode = "erreur_webhook";
   }
 
   const [saved] = await db
@@ -963,10 +962,10 @@ export async function dispatchToTraineeProgressChannel(params: {
   await logBotEvent({
     eventType: "send_progression_review",
     officerId: trainee.id,
-    channelId: trainee.traineeChannelId,
+    channelId: forumPost.threadId,
     channelName,
     deliveryMode:
-      deliveryMode === "discord_live" || deliveryMode === "discord_bot_live"
+      deliveryMode === "discord_bot_live"
         ? "discord_bot_live"
         : deliveryMode === "erreur_webhook"
         ? "erreur_bot"

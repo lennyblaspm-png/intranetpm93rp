@@ -162,7 +162,6 @@ export default function DiscordBotTab({
     }
     const targets = [
       ...tutors.map((tutor) => ({ action: "provision_tutor_channel", officerId: tutor.id })),
-      ...trainees.filter((trainee) => trainee.stageStatus !== "titularise").map((trainee) => ({ action: "provision_trainee_channel", traineeId: trainee.id })),
     ];
     if (!targets.length) {
       setBanner({ type: "ok", text: "Aucun salon à synchroniser pour le moment." });
@@ -196,29 +195,6 @@ export default function DiscordBotTab({
         body: JSON.stringify({
           action: "provision_tutor_channel",
           officerId,
-        }),
-      });
-      const data = await res.json();
-      setBanner({
-        type: data.ok ? "ok" : "err",
-        text: data.message || data.error || "Action exécutée.",
-      });
-      await onRefresh();
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  async function handleProvisionTrainee(traineeId: number) {
-    setBusyKey(`stag-${traineeId}`);
-    setBanner(null);
-    try {
-      const res = await apiFetch("/api/discord-bot", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "provision_trainee_channel",
-          traineeId,
         }),
       });
       const data = await res.json();
@@ -615,22 +591,20 @@ export default function DiscordBotTab({
                     </p>
                     <p className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
                       <code>
-                        {st.traineeChannelName || "Salon non initialisé"}
+                        Suivi dans le forum commun
                       </code>
                       {st.traineeChannelStatus === "suppression_en_attente" ? (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
-                          Suppression programmée
-                          {st.traineeChannelDeleteAt ? ` le ${new Date(st.traineeChannelDeleteAt).toLocaleString("fr-FR")}` : ""}
+                          Ancien salon en attente de nettoyage
                         </span>
                       ) : st.traineeChannelStatus === "supprime_titularisation" ? (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                           <Trash2 className="w-3 h-3" />
-                          Salon supprimé auto (Titularisé)
+                          Suivi forum clôturé (Titularisé)
                         </span>
                       ) : st.traineeChannelStatus === "actif" ? (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
-                          Salon suivi actif
-                          {st.traineeChannelId ? ` (ID ${st.traineeChannelId})` : ""}
+                          Ancien salon à supprimer
                         </span>
                       ) : (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
@@ -645,20 +619,6 @@ export default function DiscordBotTab({
                       <>
                         <button
                           type="button"
-                          disabled={busyKey === `stag-${st.id}`}
-                          onClick={() => handleProvisionTrainee(st.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-semibold cursor-pointer"
-                        >
-                          <Wand2 className="w-3.5 h-3.5" />
-                          <span>
-                            {busyKey === `stag-${st.id}`
-                              ? "Création..."
-                              : "Créer / Synchroniser salon"}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
                           disabled={busyKey === `tit-${st.id}`}
                           onClick={() => handleTitularize(st)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
@@ -667,7 +627,7 @@ export default function DiscordBotTab({
                           <span>
                             {busyKey === `tit-${st.id}`
                               ? "Titularisation..."
-                              : "Titulariser & Supprimer salon"}
+                              : "Titulariser"}
                           </span>
                         </button>
                       </>

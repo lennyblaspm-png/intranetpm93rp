@@ -100,9 +100,7 @@ export default function TraineePersonalSpace({
   }, [myReports]);
 
   const isTitularized = currentUser.stageStatus === "titularise";
-  const channelLabel =
-    currentUser.traineeChannelName ||
-    `#suivi-${currentUser.lastName.toLowerCase()}`;
+  const channelLabel = "#suivi-stagiaire";
 
   return (
     <div className="space-y-6">
@@ -171,11 +169,7 @@ export default function TraineePersonalSpace({
                 Félicitations ! Votre titularisation a été validée.
               </p>
               <p className="text-xs text-emerald-800">
-                {currentUser.traineeChannelStatus === "suppression_en_attente" ? (
-                  <>La suppression du salon <code>{channelLabel}</code> est programmée pour le {currentUser.traineeChannelDeleteAt ? new Date(currentUser.traineeChannelDeleteAt).toLocaleString("fr-FR") : "dans les 24 heures"}.</>
-                ) : (
-                  <>Votre suivi est clôturé. Si un salon Discord était associé, sa suppression a été confirmée.</>
-                )}{" "}L&apos;historique de vos fiches reste consultable ici.
+                Votre suivi est clôturé dans le forum commun. L&apos;historique de vos fiches reste consultable ici.
               </p>
             </div>
           </div>
@@ -225,7 +219,7 @@ export default function TraineePersonalSpace({
           }`}
         >
           <Webhook className="w-4 h-4" />
-          <span>Mon Salon Discord ({channelLabel})</span>
+          <span>Mon suivi forum</span>
         </button>
         {!isTitularized && (
           <button
@@ -264,8 +258,7 @@ export default function TraineePersonalSpace({
               <p className="text-xs text-slate-500 max-w-md mx-auto">
                 Dès que votre tuteur rédigera un point de progression sur votre
                 dossier, il s&apos;affichera ici avec votre note sur /50, vos
-                points forts et vos objectifs, et sera envoyé dans votre salon
-                Discord {channelLabel}.
+                points forts et vos objectifs, et sera publié dans votre fil du forum Discord.
               </p>
             </div>
           ) : (
@@ -408,7 +401,7 @@ export default function TraineePersonalSpace({
         </div>
       )}
 
-      {/* SOUS-ONGLET 3 : MON SALON DISCORD DE SUIVI */}
+      {/* SOUS-ONGLET 3 : MON SUIVI FORUM */}
       {subTab === "salon" && (
         <div className="rounded-2xl overflow-hidden border border-slate-800 bg-[#313338] text-slate-100 shadow-lg">
           <div className="bg-[#2B2D31] px-5 py-3.5 border-b border-black/30 flex flex-wrap items-center justify-between gap-2">

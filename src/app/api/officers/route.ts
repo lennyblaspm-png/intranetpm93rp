@@ -13,7 +13,6 @@ import { isValidDiscordWebhookUrl } from "@/lib/webhook";
 import {
   ensureTraineeForumPost,
   isDiscordBotConfigured,
-  provisionTraineeProgressChannel,
   provisionTutorTransmissionChannel,
   scheduleTraineeTitularization,
 } from "@/lib/discordBot";
@@ -172,17 +171,14 @@ export async function POST(request: Request) {
         })
         .returning();
 
-      // Création automatique du salon de suivi de progression par le Bot Discord
-      const botRes = await provisionTraineeProgressChannel(created, null);
-      const finalOfficer = botRes.officer;
-      await ensureTraineeForumPost(finalOfficer).catch(() => null);
+      const finalOfficer = created;
+      const forumPost = await ensureTraineeForumPost(finalOfficer).catch(() => null);
 
       return NextResponse.json({
         ok: true,
         officer: toSafeOfficer(finalOfficer),
-        botChannelMode: botRes.mode,
-        botChannelName: botRes.channelName,
-        botChannelMessage: botRes.message,
+        forumThreadId: forumPost?.threadId ?? null,
+        forumMessage: forumPost ? "Post de suivi créé dans le forum." : "Le post forum sera créé lors de la prochaine synchronisation.",
       });
     }
 
@@ -476,18 +472,10 @@ export async function PATCH(request: Request) {
     if (patch.discordId !== undefined && patch.discordId !== existing.discordId) {
       if (!isDiscordBotConfigured()) {
         syncMessage = "ID enregistré. Le salon sera à synchroniser lorsque le bot sera configuré.";
-      } else if (updated.roleType === "stagiaire" && updated.stageStatus !== "titularise") {
-        const [tutor] = updated.assignedTutorId ? await db.select().from(officers).where(eq(officers.id, updated.assignedTutorId)).limit(1) : [];
-        const result = await provisionTraineeProgressChannel(updated, tutor || null);
-        syncMessage = result.message;
       } else if (updated.hasDiscordTutorRole) {
         const result = await provisionTutorTransmissionChannel(updated);
         syncMessage = result.message;
         const linked = await db.select().from(officers).where(eq(officers.assignedTutorId, updated.id));
-        for (const trainee of linked.filter((item) => item.active && item.traineeChannelId && item.stageStatus !== "titularise")) {
-          const sync = await provisionTraineeProgressChannel(trainee, updated);
-          if (sync.mode !== "discord_bot_live") syncMessage += ` ${sync.message}`;
-        }
       }
     }
     return NextResponse.json({ ok: true, officer: toSafeOfficer({ ...updated, traineeWebhookUrl: null }), syncMessage });
