@@ -194,7 +194,78 @@ export async function sendTitularisationRequestToDiscord(
   return message.id;
 }
 
-/** Publie chaque fiche dans le forum commun des stagiaires, avec son tag de statut. */
+type DiscordForumThread = {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  archived?: boolean;
+  thread_metadata?: { archive_timestamp?: string };
+};
+type DiscordPermissionOverwrite = { id: string; type: 0 | 1; allow: string; deny: string };
+
+async function ensureForumThreadModeration(params: {
+  id: string;
+  permission_overwrites?: DiscordPermissionOverwrite[];
+}) {
+  const bot = await discordBotRequest<{ id: string }>("/users/@me");
+  const overwrites = params.permission_overwrites || [];
+  const existing = overwrites.find((item) => item.id === bot.id && item.type === 1);
+  const threadPermission = BigInt("17179869184");
+  const historyPermission = BigInt(String(READ_MESSAGE_HISTORY));
+  const allow = BigInt(existing?.allow || "0") | threadPermission | historyPermission;
+  const deny = BigInt(existing?.deny || "0") & ~allow;
+  if (existing && BigInt(existing.allow || "0") === allow && BigInt(existing.deny || "0") === deny) return;
+  const next = existing
+    ? overwrites.map((item) => item === existing ? { ...item, allow: allow.toString(), deny: deny.toString() } : item)
+    : [...overwrites, { id: bot.id, type: 1 as const, allow: allow.toString(), deny: "0" }];
+  await discordBotRequest(`/channels/${params.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ permission_overwrites: next }),
+  });
+}
+
+type ForumThreadCache = typeof globalThis & {
+  __pmForumThreadCache?: Map<string, { expiresAt: number; threads: DiscordForumThread[] }>;
+};
+
+function invalidateForumThreadCache(forumId: string) {
+  (globalThis as ForumThreadCache).__pmForumThreadCache?.delete(forumId);
+}
+
+async function getForumThreads(forumId: string): Promise<DiscordForumThread[]> {
+  const state = globalThis as ForumThreadCache;
+  const cache = state.__pmForumThreadCache ??= new Map();
+  const cached = cache.get(forumId);
+  if (cached && cached.expiresAt > Date.now()) return cached.threads;
+  const guildId = process.env.DISCORD_GUILD_ID?.trim();
+  if (!guildId) throw new Error("DISCORD_GUILD_ID non configuré.");
+  const active = await discordBotRequest<{ threads?: DiscordForumThread[] }>(
+    `/guilds/${guildId}/threads/active`
+  );
+  const threads = (active.threads || []).filter((thread) => thread.parent_id === forumId);
+  let before: string | null = null;
+  for (let page = 0; page < 10; page += 1) {
+    const query = new URLSearchParams({ limit: "100" });
+    if (before) query.set("before", before);
+    const archived = await discordBotRequest<{
+      threads?: DiscordForumThread[];
+      has_more?: boolean;
+    }>(`/channels/${forumId}/threads/archived/public?${query.toString()}`);
+    const pageThreads = archived.threads || [];
+    threads.push(...pageThreads);
+    if (!archived.has_more || pageThreads.length === 0) break;
+    const oldestTimestamp = pageThreads
+      .map((thread) => thread.thread_metadata?.archive_timestamp)
+      .filter((timestamp): timestamp is string => Boolean(timestamp))
+      .sort()[0];
+    if (!oldestTimestamp || oldestTimestamp === before) break;
+    before = oldestTimestamp;
+  }
+  cache.set(forumId, { expiresAt: Date.now() + 5_000, threads });
+  return threads;
+}
+
+/** Publie chaque fiche comme un message dans le post unique du stagiaire. */
 export async function publishTraineeReportToForum(params: {
   trainee: Officer;
   evaluatorId: number | null;
@@ -209,12 +280,14 @@ export async function publishTraineeReportToForum(params: {
     id: string;
     name: string;
     type: number;
+    permission_overwrites?: DiscordPermissionOverwrite[];
     available_tags?: Array<{ id: string; name: string; moderated?: boolean; emoji_id?: string | null; emoji_name?: string | null }>;
   }>(`/channels/${forumId}`);
 
   if (forum.type !== 15) {
     throw new Error(`Le salon Discord ${forumId} n'est pas un forum.`);
   }
+  await ensureForumThreadModeration(forum);
 
   const tagSpecs = [
     { name: "EN COURS DE FORM.", emoji_name: "🔴" },
@@ -244,25 +317,74 @@ export async function publishTraineeReportToForum(params: {
   const selectedTag = tags.find((tag) => tag.name === selectedTagName);
   if (!selectedTag) throw new Error(`Le tag ${selectedTagName} n'a pas pu être configuré sur le forum.`);
 
-  const message = {
-    embeds: [{
-      title: embed.title,
-      description: embed.description,
-      color: selectedTagName === "TITULARISER" ? 0x15803d : 0xb91c1c,
-      fields: embed.fields.map((field) => ({ name: field.name, value: field.value.slice(0, 1024), inline: Boolean(field.inline) })),
-      footer: { text: embed.footerText },
-      timestamp: embed.timestampIso,
-    }],
-    allowed_mentions: { parse: [] },
-  };
-  const thread = await discordBotRequest<{ id: string; name: string }>(`/channels/${forumId}/threads`, {
-    method: "POST",
-    body: JSON.stringify({
-      name: `${formatGradeRioNomP(trainee)} — ${referenceCode}`.slice(0, 100),
-      applied_tags: [selectedTag.id],
-      message,
-    }),
+  const traineePost = await ensureTraineeForumPost(trainee);
+  const priorEvents = vacationReportId === undefined || vacationReportId === null
+    ? []
+    : await db.select({ details: botChannelEvents.details })
+        .from(botChannelEvents)
+        .where(and(
+          eq(botChannelEvents.eventType, "publish_trainee_report_thread"),
+          eq(botChannelEvents.officerId, trainee.id),
+          eq(botChannelEvents.deliveryMode, "discord_bot_live")
+        ));
+  await discordBotRequest(`/channels/${traineePost.threadId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ archived: false, applied_tags: [selectedTag.id] }),
   });
+  const existingMessages = await discordBotRequest<Array<{
+    id: string;
+    author?: { id?: string };
+    embeds?: Array<{ title?: string | null }>;
+  }>>(`/channels/${traineePost.threadId}/messages?limit=100`);
+  const reportMessages = existingMessages
+    .filter((item) => item.embeds?.some((itemEmbed) => itemEmbed.title === embed.title))
+    .sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1);
+  let duplicateCount = 0;
+  const botUser = reportMessages.length > 1
+    ? await discordBotRequest<{ id: string }>("/users/@me")
+    : null;
+  for (const duplicate of reportMessages.slice(1)) {
+    if (!botUser || duplicate.author?.id !== botUser.id) continue;
+    await discordBotRequest(`/channels/${traineePost.threadId}/messages/${duplicate.id}`, { method: "DELETE" });
+    duplicateCount += 1;
+  }
+
+  const markerEvent = priorEvents.find((event) => event.details.includes(`reportId=${vacationReportId};`));
+  const existingMessageId = reportMessages[0]?.id || markerEvent?.details.match(/messageId=(\d+)/)?.[1];
+  if (!existingMessageId) {
+    const message = {
+      embeds: [{
+        title: embed.title,
+        description: embed.description,
+        color: selectedTagName === "TITULARISER" ? 0x15803d : 0xb91c1c,
+        fields: embed.fields.map((field) => ({ name: field.name, value: field.value.slice(0, 1024), inline: Boolean(field.inline) })),
+        footer: { text: embed.footerText },
+        timestamp: embed.timestampIso,
+      }],
+      allowed_mentions: { parse: [] },
+    };
+    const posted = await discordBotRequest<{ id: string }>(`/channels/${traineePost.threadId}/messages`, {
+      method: "POST",
+      body: JSON.stringify(message),
+    });
+    await db.insert(botChannelEvents).values({
+      eventType: "publish_trainee_report_thread",
+      officerId: trainee.id,
+      channelId: traineePost.threadId,
+      channelName: `#${forum.name}`,
+      deliveryMode: "discord_bot_live",
+      details: `reportId=${vacationReportId ?? ""}; reference=${referenceCode}; messageId=${posted.id}`,
+    });
+  } else if (!markerEvent && vacationReportId !== undefined && vacationReportId !== null) {
+    await db.insert(botChannelEvents).values({
+      eventType: "publish_trainee_report_thread",
+      officerId: trainee.id,
+      channelId: traineePost.threadId,
+      channelName: `#${forum.name}`,
+      deliveryMode: "discord_bot_live",
+      details: `reportId=${vacationReportId}; reference=${referenceCode}; messageId=${existingMessageId}; recovered=true`,
+    });
+  }
 
   await db.insert(webhookDispatches).values({
     tutorId: evaluatorId ?? trainee.id,
@@ -276,15 +398,31 @@ export async function publishTraineeReportToForum(params: {
     embedPayload: { ...embed, channelLabel: `#${forum.name}` },
   });
 
-  return { threadId: thread.id, threadName: thread.name, forumId, forumName: forum.name, tag: selectedTag.name };
+  // Supprime l'ancien post autonome de cette fiche une fois son contenu copié
+  // dans le fil unique du stagiaire.
+  const legacyName = `${formatGradeRioNomP(trainee)} — ${referenceCode}`.slice(0, 100);
+  const forumThreads = await getForumThreads(forumId);
+  for (const duplicate of forumThreads.filter((thread) =>
+    thread.id !== traineePost.threadId && thread.name === legacyName
+  )) {
+    await discordBotRequest(`/channels/${duplicate.id}`, {
+      method: "DELETE",
+      auditReason: `Fiche ${referenceCode} déplacée dans le post unique du stagiaire`,
+    });
+    invalidateForumThreadCache(forumId);
+    duplicateCount += 1;
+  }
+
+  return { threadId: traineePost.threadId, threadName: `Suivi stagiaire — ${formatGradeRioNomP(trainee)}`, forumId, forumName: forum.name, tag: selectedTag.name, duplicateCount };
 }
 
-export async function ensureTraineeForumPost(trainee: Officer): Promise<{
+async function ensureTraineeForumPostInternal(trainee: Officer): Promise<{
   created: boolean;
   threadId: string;
+  duplicateCount: number;
 }> {
   const eventType = "create_trainee_forum_post";
-  const [existing] = await db
+  const existingPosts = await db
     .select({ channelId: botChannelEvents.channelId })
     .from(botChannelEvents)
     .where(and(
@@ -292,22 +430,20 @@ export async function ensureTraineeForumPost(trainee: Officer): Promise<{
       eq(botChannelEvents.officerId, trainee.id),
       eq(botChannelEvents.deliveryMode, "discord_bot_live")
     ))
-    .orderBy(desc(botChannelEvents.id))
-    .limit(1);
-  if (existing?.channelId) {
-    return { created: false, threadId: existing.channelId };
-  }
+    .orderBy(asc(botChannelEvents.id));
 
   const forumId = getTraineeReportForumId();
   const forum = await discordBotRequest<{
     id: string;
     name: string;
     type: number;
+    permission_overwrites?: DiscordPermissionOverwrite[];
     available_tags?: Array<{ id: string; name: string }>;
   }>(`/channels/${forumId}`);
   if (forum.type !== 15) {
     throw new Error(`Le salon Discord ${forumId} n'est pas un forum.`);
   }
+  await ensureForumThreadModeration(forum);
 
   const tagName =
     trainee.stageStatus === "apte_titularisation" ||
@@ -320,18 +456,79 @@ export async function ensureTraineeForumPost(trainee: Officer): Promise<{
   }
 
   const traineeLabel = formatGradeRioNomP(trainee);
+  const desiredName = `Suivi stagiaire — ${traineeLabel}`.slice(0, 100);
+  const activeThreads = await getForumThreads(forumId);
+  const knownIds = new Set(existingPosts.map((item) => item.channelId).filter((id): id is string => Boolean(id)));
+  const matches = activeThreads.filter((thread) => thread.parent_id === forumId && thread.name === desiredName);
+  const canonical = matches.find((thread) => knownIds.has(thread.id)) || matches[0];
+  if (canonical) {
+    let duplicateCount = 0;
+    const duplicateIds = new Set([
+      ...matches.filter((thread) => thread.id !== canonical.id).map((thread) => thread.id),
+      ...[...knownIds].filter((id) => id !== canonical.id && !matches.some((thread) => thread.id === id)),
+    ]);
+    for (const duplicateId of duplicateIds) {
+      try {
+        await discordBotRequest(`/channels/${duplicateId}`, {
+          method: "DELETE",
+          auditReason: `Post de suivi doublon pour ${traineeLabel}`,
+        });
+        duplicateCount += 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Erreur Discord.";
+        if (!message.includes("404") && !message.includes("10003")) throw error;
+      }
+    }
+    if (!existingPosts.some((item) => item.channelId === canonical.id)) {
+      await db.insert(botChannelEvents).values({
+        eventType,
+        officerId: trainee.id,
+        channelId: canonical.id,
+        channelName: `#${forum.name}`,
+        deliveryMode: "discord_bot_live",
+        details: "Post de suivi existant réutilisé après détection de doublons.",
+      });
+      invalidateForumThreadCache(forumId);
+    }
+    return { created: false, threadId: canonical.id, duplicateCount };
+  }
+  const existingId = existingPosts.map((item) => item.channelId).find((id): id is string => Boolean(id));
+  if (existingId) {
+    let existingIsValid = false;
+    try {
+      await discordBotRequest(`/channels/${existingId}`);
+      existingIsValid = true;
+    } catch { /* create a replacement if the recorded post was deleted */ }
+    if (existingIsValid) {
+      let duplicateCount = 0;
+      for (const duplicateId of [...knownIds].filter((id) => id !== existingId)) {
+        try {
+          await discordBotRequest(`/channels/${duplicateId}`, {
+            method: "DELETE",
+            auditReason: `Post de suivi doublon pour ${traineeLabel}`,
+          });
+          invalidateForumThreadCache(forumId);
+          duplicateCount += 1;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Erreur Discord.";
+          if (!message.includes("404") && !message.includes("10003")) throw error;
+        }
+      }
+      return { created: false, threadId: existingId, duplicateCount };
+    }
+  }
   const thread = await discordBotRequest<{ id: string; name: string }>(
     `/channels/${forumId}/threads`,
     {
       method: "POST",
       body: JSON.stringify({
-        name: `Suivi stagiaire — ${traineeLabel}`.slice(0, 100),
+        name: desiredName,
         applied_tags: [tag.id],
         message: {
           content: [
             "📋 **Suivi du Gardien Stagiaire**",
             `Stagiaire : ${traineeLabel}`,
-            "Les fiches de vacation seront publiées dans des posts dédiés du forum.",
+            "Les fiches, bilans et résultats de titularisation seront ajoutés ici.",
           ].join("\n"),
           allowed_mentions: { parse: [] },
         },
@@ -347,7 +544,26 @@ export async function ensureTraineeForumPost(trainee: Officer): Promise<{
     deliveryMode: "discord_bot_live",
     details: `Post de suivi automatique créé avec le tag ${tagName}.`,
   });
-  return { created: true, threadId: thread.id };
+  invalidateForumThreadCache(forumId);
+  return { created: true, threadId: thread.id, duplicateCount: 0 };
+}
+
+type ForumPostLockState = typeof globalThis & {
+  __pmTraineeForumPostLocks?: Map<number, Promise<{ created: boolean; threadId: string; duplicateCount: number }>>;
+};
+
+export function ensureTraineeForumPost(trainee: Officer): Promise<{
+  created: boolean;
+  threadId: string;
+  duplicateCount: number;
+}> {
+  const state = globalThis as ForumPostLockState;
+  const locks = state.__pmTraineeForumPostLocks ??= new Map();
+  const existing = locks.get(trainee.id);
+  if (existing) return existing;
+  const task = ensureTraineeForumPostInternal(trainee).finally(() => locks.delete(trainee.id));
+  locks.set(trainee.id, task);
+  return task;
 }
 
 /** Supprime les anciens salons texte de suivi dans la catégorie dédiée, jamais le forum. */
@@ -405,41 +621,54 @@ export async function syncHistoricalReportsToForum(batchSize = 8): Promise<{
   total: number;
   createdCount: number;
   alreadyPublishedCount: number;
+  duplicateCount: number;
   pendingCount: number;
   failedCount: number;
   failures: Array<{ reportId: number; error: string }>;
 }> {
   const forumId = getTraineeReportForumId();
-  const forum = await discordBotRequest<{ id: string; name: string; type: number }>(
+  const forum = await discordBotRequest<{
+    id: string;
+    name: string;
+    type: number;
+    permission_overwrites?: DiscordPermissionOverwrite[];
+  }>(
     `/channels/${forumId}`
   );
-  const [reports, dispatches, allOfficers] = await Promise.all([
+  const [reports, reportPostEvents, allOfficers] = await Promise.all([
     db.select().from(vacationReports).orderBy(asc(vacationReports.createdAt), asc(vacationReports.id)),
     db
-      .select({ vacationReportId: webhookDispatches.vacationReportId })
-      .from(webhookDispatches)
+      .select({ details: botChannelEvents.details })
+      .from(botChannelEvents)
       .where(and(
-        eq(webhookDispatches.targetType, "tutor_transmission"),
-        eq(webhookDispatches.deliveryMode, "discord_bot_live"),
-        eq(webhookDispatches.channelName, `#${forum.name}`)
+        eq(botChannelEvents.eventType, "publish_trainee_report_thread"),
+        eq(botChannelEvents.deliveryMode, "discord_bot_live")
       )),
     db.select().from(officers),
   ]);
   if (forum.type !== 15) {
     throw new Error(`Le salon Discord ${forumId} n'est pas un forum.`);
   }
+  await ensureForumThreadModeration(forum);
 
-  const publishedIds = new Set(
-    dispatches.flatMap((dispatch) =>
-      dispatch.vacationReportId === null ? [] : [dispatch.vacationReportId]
-    )
-  );
+  const publishedIds = new Set(reportPostEvents.flatMap((event) => {
+    const reportId = Number(event.details.match(/reportId=(\d+);/)?.[1]);
+    return Number.isInteger(reportId) ? [reportId] : [];
+  }));
   const officerById = new Map(allOfficers.map((officer) => [officer.id, officer]));
-  const pending = reports.filter((report) => !publishedIds.has(report.id));
+  const activeThreads = await getForumThreads(forumId);
+  const pending = reports.filter((report) => {
+    if (!publishedIds.has(report.id)) return true;
+    const trainee = officerById.get(report.traineeId);
+    if (!trainee) return false;
+    const legacyName = `${formatGradeRioNomP(trainee)} — ${report.referenceCode}`.slice(0, 100);
+    return activeThreads.some((thread) => thread.name === legacyName);
+  });
   const alreadyPublishedCount = reports.length - pending.length;
   const batch = pending.slice(0, Math.max(1, Math.min(batchSize, 20)));
   const failures: Array<{ reportId: number; error: string }> = [];
   let createdCount = 0;
+  let duplicateCount = 0;
 
   for (const report of batch) {
     const trainee = officerById.get(report.traineeId);
@@ -468,7 +697,7 @@ export async function syncHistoricalReportsToForum(batchSize = 8): Promise<{
     });
 
     try {
-      await publishTraineeReportToForum({
+      const result = await publishTraineeReportToForum({
         trainee,
         evaluatorId: report.evaluatorId,
         vacationReportId: report.id,
@@ -477,6 +706,7 @@ export async function syncHistoricalReportsToForum(batchSize = 8): Promise<{
         embed,
       });
       createdCount += 1;
+      duplicateCount += result.duplicateCount;
     } catch (error) {
       failures.push({
         reportId: report.id,
@@ -489,6 +719,7 @@ export async function syncHistoricalReportsToForum(batchSize = 8): Promise<{
     total: reports.length,
     createdCount,
     alreadyPublishedCount,
+    duplicateCount,
     pendingCount: pending.length - createdCount,
     failedCount: failures.length,
     failures,

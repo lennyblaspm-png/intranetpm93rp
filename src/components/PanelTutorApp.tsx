@@ -209,6 +209,7 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
               pendingCount?: number;
               total?: number;
               deletedCount?: number;
+              duplicateCount?: number;
             },
           };
         };
@@ -222,6 +223,7 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
         let traineeCreated = traineeSync.result.createdCount || 0;
         let failedCount = (traineeSync.result.failedCount || 0) + (cleanup.result.failedCount || 0);
         let reportCreated = 0;
+        let duplicateCount = traineeSync.result.duplicateCount || 0;
         let remainingReports = 0;
 
         if (traineeSync.response.ok) {
@@ -229,6 +231,7 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
           while (active && keepSyncing) {
             const reportSync = await sync("sync_historical_forum_reports");
             reportCreated += reportSync.result.createdCount || 0;
+            duplicateCount += reportSync.result.duplicateCount || 0;
             failedCount += reportSync.result.failedCount || 0;
             remainingReports = reportSync.result.pendingCount || 0;
             keepSyncing = reportSync.response.ok && failedCount === 0 && remainingReports > 0;
@@ -241,11 +244,11 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
         if (!active) return;
         if (failedCount > 0) {
           setForumSyncNotice(
-            `Migration incomplète : ${deletedChannels} ancien(s) salon(s) supprimé(s), ${traineeCreated} post(s) stagiaire et ${reportCreated} fiche(s) ancienne(s) publiée(s), ${failedCount} échec(s).`
+            `Migration incomplète : ${deletedChannels} ancien(s) salon(s) supprimé(s), ${duplicateCount} doublon(s) de forum supprimé(s), ${reportCreated} fiche(s) déplacée(s) dans le fil du stagiaire, ${failedCount} échec(s).`
           );
-        } else if (traineeCreated > 0 || reportCreated > 0) {
+        } else if (traineeCreated > 0 || reportCreated > 0 || duplicateCount > 0) {
           setForumSyncNotice(
-            `${deletedChannels} ancien(s) salon(s) supprimé(s) ; ${traineeCreated} post(s) stagiaire et ${reportCreated} ancienne(s) fiche(s) publié(s) dans le forum.`
+            `${deletedChannels} ancien(s) salon(s) supprimé(s) ; ${duplicateCount} doublon(s) supprimé(s) ; ${reportCreated} fiche(s) regroupée(s) dans leur fil stagiaire.`
           );
         } else if (remainingReports > 0) {
           setForumSyncNotice("La synchronisation des anciennes fiches reste à terminer.");
