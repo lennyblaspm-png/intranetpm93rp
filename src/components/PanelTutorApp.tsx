@@ -139,7 +139,6 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
     useState<DiscordConfigStatusDTO | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("gestion_stagiaires");
   const [selectedTraineeId, setSelectedTraineeId] = useState<number | null>(null);
-  const [forumSyncNotice, setForumSyncNotice] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const loadBootstrapData = useCallback(async (): Promise<void> => {
@@ -189,80 +188,6 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
   useEffect(() => {
     void checkSession();
   }, [checkSession]);
-
-  useEffect(() => {
-    if (!panelData?.currentUser.isRecruitmentHead) return;
-    let active = true;
-    void (async () => {
-      try {
-        const sync = async (action: string) => {
-          const response = await apiFetch("/api/discord-bot", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action }),
-          });
-          return {
-            response,
-            result: (await response.json()) as {
-              createdCount?: number;
-              failedCount?: number;
-              pendingCount?: number;
-              total?: number;
-              deletedCount?: number;
-              duplicateCount?: number;
-            },
-          };
-        };
-
-        const cleanup = await sync("cleanup_trainee_text_channels");
-        const deletedChannels = cleanup.result.deletedCount || 0;
-        if (!cleanup.response.ok && cleanup.result.failedCount === undefined) {
-          cleanup.result.failedCount = 1;
-        }
-        const traineeSync = await sync("sync_trainee_forum_posts");
-        let traineeCreated = traineeSync.result.createdCount || 0;
-        let failedCount = (traineeSync.result.failedCount || 0) + (cleanup.result.failedCount || 0);
-        let reportCreated = 0;
-        let duplicateCount = traineeSync.result.duplicateCount || 0;
-        let remainingReports = 0;
-
-        if (traineeSync.response.ok) {
-          let keepSyncing = true;
-          while (active && keepSyncing) {
-            const reportSync = await sync("sync_historical_forum_reports");
-            reportCreated += reportSync.result.createdCount || 0;
-            duplicateCount += reportSync.result.duplicateCount || 0;
-            failedCount += reportSync.result.failedCount || 0;
-            remainingReports = reportSync.result.pendingCount || 0;
-            keepSyncing = reportSync.response.ok && failedCount === 0 && remainingReports > 0;
-            if (!reportSync.response.ok && failedCount === 0) failedCount = 1;
-          }
-        } else if (failedCount === 0) {
-          failedCount = 1;
-        }
-
-        if (!active) return;
-        if (failedCount > 0) {
-          setForumSyncNotice(
-            `Migration incomplète : ${deletedChannels} ancien(s) salon(s) supprimé(s), ${duplicateCount} doublon(s) de forum supprimé(s), ${reportCreated} fiche(s) déplacée(s) dans le fil du stagiaire, ${failedCount} échec(s).`
-          );
-        } else if (traineeCreated > 0 || reportCreated > 0 || duplicateCount > 0) {
-          setForumSyncNotice(
-            `${deletedChannels} ancien(s) salon(s) supprimé(s) ; ${duplicateCount} doublon(s) supprimé(s) ; ${reportCreated} fiche(s) regroupée(s) dans leur fil stagiaire.`
-          );
-        } else if (remainingReports > 0) {
-          setForumSyncNotice("La synchronisation des anciennes fiches reste à terminer.");
-        } else if (!cleanup.response.ok) {
-          setForumSyncNotice("Le nettoyage des anciens salons de suivi a échoué.");
-        }
-      } catch {
-        if (active) setForumSyncNotice("Impossible de synchroniser les posts du forum des stagiaires.");
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [panelData?.currentUser.id, panelData?.currentUser.isRecruitmentHead]);
 
   function handleAuthenticated(bootstrap: BootstrapPayload) {
     setPanelData(bootstrap);
@@ -570,11 +495,6 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
       </header>
 
       <main className="max-w-7xl w-full mx-auto px-5 sm:px-8 pt-7 pb-14 flex-1">
-        {forumSyncNotice && (
-          <p role="status" className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
-            {forumSyncNotice}
-          </p>
-        )}
         {/* Cartes de synthèse adaptées au profil */}
         {!isTrainee || isHead ? (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-7">
