@@ -40,6 +40,7 @@ export interface BehaviorRatingItem {
 }
 
 export interface FicheSuiviData {
+  evaluationType?: "vacation" | "titularisation_finale";
   competencies: CompetencyRatingItem[];
   acquiredSummary: string;
   toImproveSummary: string;

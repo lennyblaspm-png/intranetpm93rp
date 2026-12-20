@@ -19,6 +19,7 @@ import type { BootstrapPayload, DiscordConfigStatusDTO } from "@/types/panel";
 import { apiFetch, clearClientSessionToken } from "@/lib/clientApi";
 import LoginGate from "./LoginGate";
 import VacationReportForm from "./VacationReportForm";
+import FinalTitularisationForm from "./FinalTitularisationForm";
 import TraineePersonalSpace from "./TraineePersonalSpace";
 import TraineeManagementTab from "./TraineeManagementTab";
 import DiscordBotTab from "./DiscordBotTab";
@@ -36,7 +37,8 @@ type ActiveTab =
   | "gestion_stagiaires"
   | "bot_discord"
   | "registre"
-  | "nouveau_rapport";
+  | "nouveau_rapport"
+  | "trame_finale";
 
 type NavItem = {
   id: ActiveTab;
@@ -305,6 +307,13 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
           },
         ]
       : []),
+    ...((isTutor || isHead) && !isTrainee
+      ? [{
+          id: "trame_finale" as ActiveTab,
+          label: "Trame finale de titularisation",
+          icon: GraduationCap,
+        }]
+      : []),
     ...(!isTrainee
       ? [
           {
@@ -331,6 +340,7 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
         ? "Registre des Rapports de Vacation"
         : "Mes Rapports de Vacation",
     nouveau_rapport: "Fiche de Suivi – Évaluation par Vacation (/50)",
+    trame_finale: "Trame finale de titularisation",
   };
 
   const subtitles: Record<ActiveTab, string> = {
@@ -345,6 +355,8 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
       "Consultez l'historique détaillé des fiches de suivi notées sur /50.",
     nouveau_rapport:
       "Réservé au rôle « Police municipale » — évaluez un Gardien Stagiaire sur /50 avec signature manuscrite.",
+    trame_finale:
+      "Évaluation finale des compétences et du comportement professionnel avant titularisation.",
   };
 
   const roleLabel = isHead
@@ -663,6 +675,15 @@ export default function PanelTutorApp({ initialAuthError }: Props) {
               currentUser={currentUser}
               officers={officers}
               questions={questions}
+              initialTraineeId={selectedTraineeId}
+              onReportSubmitted={loadBootstrapData}
+            />
+          )}
+
+          {visibleTab === "trame_finale" && (isTutor || isHead) && !isTrainee && (
+            <FinalTitularisationForm
+              currentUser={currentUser}
+              officers={officers}
               initialTraineeId={selectedTraineeId}
               onReportSubmitted={loadBootstrapData}
             />

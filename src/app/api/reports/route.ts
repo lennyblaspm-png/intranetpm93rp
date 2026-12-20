@@ -54,7 +54,11 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!currentUser.hasDiscordPoliceRole) {
+  if (
+    !currentUser.hasDiscordPoliceRole &&
+    !currentUser.hasDiscordTutorRole &&
+    !currentUser.isRecruitmentHead
+  ) {
     return NextResponse.json(
       {
         error:
@@ -66,6 +70,10 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
+    const isFinalEvaluation = body.evaluationType === "titularisation_finale";
+    if (isFinalEvaluation && !currentUser.hasDiscordTutorRole && !currentUser.isRecruitmentHead) {
+      return NextResponse.json({ error: "La trame finale est réservée aux tuteurs et au responsable." }, { status: 403 });
+    }
     const traineeId = Number(body.traineeId);
     const patrolCallsign = String(body.patrolCallsign || body.vacation || "").trim();
     const sector = String(body.sector || "Voie Publique").trim() || "Voie Publique";
@@ -137,6 +145,7 @@ export async function POST(request: Request) {
       const totalEvalMax = compEvalMax + (behavMax || BEHAVIOR_MAX_TOTAL);
 
       formData = {
+        evaluationType: isFinalEvaluation ? "titularisation_finale" : "vacation",
         competencies: scoredComps,
         acquiredSummary: String(rawFormData.acquiredSummary || "").trim(),
         toImproveSummary: String(rawFormData.toImproveSummary || "").trim(),
@@ -219,9 +228,9 @@ export async function POST(request: Request) {
 
     if (
       !traineeId ||
-      !patrolCallsign ||
+      (!isFinalEvaluation && !patrolCallsign) ||
       !shiftDate ||
-      !shiftHours ||
+      (!isFinalEvaluation && !shiftHours) ||
       !generalObservation
     ) {
       return NextResponse.json(
@@ -258,10 +267,10 @@ export async function POST(request: Request) {
         evaluatorName,
         traineeId: trainee.id,
         recipientTutorId: null,
-        patrolCallsign,
+        patrolCallsign: patrolCallsign || "Évaluation finale",
         sector,
         shiftDate,
-        shiftHours,
+        shiftHours: shiftHours || "—",
         incidentsSummary:
           incidentsSummary || "Patrouille générale de surveillance communale.",
         answersJson: answers,
